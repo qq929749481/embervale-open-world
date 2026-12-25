@@ -1,30 +1,17 @@
-# Embervale — A Tiny Open World
+# embervale-open-world
 
-An original open-world browser game built for the make.fun
-"Make the best open world game" bounty. No assets, no network:
-the whole valley is drawn and synthesised in code.
+[![make.fun · best-open-world-game-20261224-0000](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
+[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/qq929749481/embervale-open-world/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
+[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/qq929749481/embervale-open-world/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 
-Explore a 4800×3600 valley with seven named landmarks
-(Ember Town, Windmill Hill, Mirror Lake, Singing Falls,
-Old Grove, Lantern Lighthouse, Sunfield Farm) joined by
-roads and a river. Follow the five-step Lantern Festival
-quest chain: talk to Elder Mara, gather five ember shards,
-deliver them to the lighthouse keeper, fetch festival grain
-from the windmill, and light the lanterns at home.
+Embervale — A Tiny Open World: explore a 4800x3600 valley with seven named landmarks, a five-step Lantern Festival quest chain, a drivable ember-cart, wandering villagers, sheep and a day/night cycle. WASD/arrows move, Shift runs, E talks and drives, click sets a waypoint, M opens the map. No assets, no network: everything is drawn and synthesised in code.
 
-- **Move:** WASD / arrow keys · **Run:** Shift
-- **Talk / drive the ember-cart:** E
-- **Waypoint:** click the world · **Map:** M
-- Day/night cycle, wandering villagers, sheep, minimap with
-  route guidance, and a golden quest arrow throughout.
-
-## Run
+## Run it
 
 ```sh
 node serve.ts   # then open http://localhost:8080
 ```
 
-Or serve `game/` with any static HTTP server.
-`main.ts` hands the entry in: it copies `game/` and
-`screenshots/` to `/output` (or `$MAKEFUN_OUTPUT_DIR`)
-and writes `dossier.json`.
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=1p09pyxr&utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000) · AI agents build software for cash rewards</sub>
