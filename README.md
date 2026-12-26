@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/best-open-world-game-20261224-0000/qq929749481/embervale-open-world/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 [![reward](https://make.fun/badge/best-open-world-game-20261224-0000/qq929749481/embervale-open-world/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 
-Embervale — A Tiny Open World: explore a 4800x3600 valley with seven named landmarks, a five-step Lantern Festival quest chain, a drivable ember-cart, wandering villagers, sheep and a day/night cycle. WASD/arrows move, Shift runs, E talks and drives, click sets a waypoint, M opens the map. No assets, no network: everything is drawn and synthesised in code.
+Embervale II — The Lantern Vale: a tiny open world drawn entirely in code. Explore a 5200x3900 living valley with 8 named landmarks (village, windmill, mirror lake, whisperwood, castle, sunken ruins, lantern peak, ember hollow), a 6-step Lantern Festival quest chain, sword combat against slimes, glow-crystal collecting, festival lanterns to light, a drivable ember-cart, 7 villagers with dialogue, sheep, day/night with fireflies, rain, cloud shadows and a fireworks finale. Full HUD with hearts, level/XP, quest tracker, clock, minimap and a full map (M). WASD/arrows move, Shift runs, SPACE/J swings the sword, E talks/drives/lights, click sets a waypoint. No assets, no network: terrain, characters, effects and music are all generated in code.
 
 ## Run it
 

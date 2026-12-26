@@ -1,904 +1,500 @@
-'use strict';
-/* Embervale — an original tiny open-world game.
-   Explore a hand-seeded valley on foot or by ember-cart, follow the
-   festival quest chain across five landmarks, gather ember shards,
-   meet the villagers, and light the Lantern Festival. No assets,
-   no network: everything is drawn and synthesised in code. */
-const cv = document.getElementById('game');
-const ctx = cv.getContext('2d');
+"use strict";
+/* Embervale II — The Lantern Vale. A tiny open world, drawn entirely in code.
+   Explore a living valley: 8 landmarks, a 6-step festival quest, sword combat,
+   crystal collecting, a drivable ember-cart, villagers, sheep, slimes,
+   day/night, rain, fireflies and fireworks. No assets, no network. */
+const cv = document.getElementById("game"), ctx = cv.getContext("2d");
 const W = 1280, H = 720;
-const WORLD = { w: 4800, h: 3600 };
-const params = new URLSearchParams(location.search);
-const SHOT = params.get('shot');
-let seed = parseInt(params.get('seed') || '7', 10) || 7;
-function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
-function rr(a, b) { return a + rnd() * (b - a); }
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const WORLD = { w: 5200, h: 3900 };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const lerp = (a, b, t) => a + (b - a) * t;
+let seed = 20261226;
+const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const rr = (a, b) => a + rnd() * (b - a);
+const pick = arr => arr[Math.floor(rnd() * arr.length)];
 
-/* ---------- landmarks ---------- */
-const PLACES = [
-  { id: 'town', name: 'Ember Town', x: 900, y: 2500, color: '#ffb454' },
-  { id: 'mill', name: 'Windmill Hill', x: 1500, y: 900, color: '#ffe9a8' },
-  { id: 'lake', name: 'Mirror Lake', x: 3200, y: 1500, color: '#7fd4ff' },
-  { id: 'falls', name: 'Singing Falls', x: 3900, y: 650, color: '#a8ecff' },
-  { id: 'grove', name: 'Old Grove', x: 2400, y: 2900, color: '#9fe870' },
-  { id: 'light', name: 'Lantern Lighthouse', x: 4300, y: 2900, color: '#ff8a7a' },
-  { id: 'farm', name: 'Sunfield Farm', x: 700, y: 1200, color: '#ffd76a' },
+/* ---------------- world layout ---------------- */
+const LANDMARKS = [
+  { id: "village", name: "Ember Village", x: 1500, y: 2300, icon: "⌂", color: "#ffb347" },
+  { id: "windmill", name: "Gale Windmill", x: 900, y: 1200, icon: "✦", color: "#ffd166" },
+  { id: "lake", name: "Mirror Lake", x: 3300, y: 1500, icon: "≈", color: "#6fd3ff" },
+  { id: "forest", name: "Whisperwood", x: 700, y: 3000, icon: "♣", color: "#7ee08a" },
+  { id: "castle", name: "Vale Castle", x: 4200, y: 900, icon: "♜", color: "#c9b8ff" },
+  { id: "ruins", name: "Sunken Ruins", x: 3600, y: 3000, icon: "Ω", color: "#ff9d76" },
+  { id: "peak", name: "Lantern Peak", x: 2600, y: 550, icon: "▲", color: "#ffffff" },
+  { id: "ember", name: "Ember Hollow", x: 4600, y: 3300, icon: "♨", color: "#ff6b4a" },
 ];
-const place = id => PLACES.find(p => p.id === id);
-
-/* river: a smooth polyline from the falls to the lake to the sea corner */
-const RIVER = [[3900, 420], [3720, 900], [3450, 1250], [3200, 1500], [3450, 2050], [3900, 2500], [4300, 3050], [4750, 3500]];
-function riverDist(x, y) {
-  let best = 1e9;
-  for (let i = 0; i < RIVER.length - 1; i++) {
-    const [ax, ay] = RIVER[i], [bx, by] = RIVER[i + 1];
-    const dx = bx - ax, dy = by - ay;
-    const t = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
-    best = Math.min(best, Math.hypot(x - (ax + dx * t), y - (ay + dy * t)));
-  }
-  return best;
-}
-/* roads connect the landmarks */
-const ROADS = [['town', 'farm'], ['farm', 'mill'], ['mill', 'lake'], ['lake', 'falls'],
-  ['town', 'grove'], ['grove', 'light'], ['lake', 'light'], ['mill', 'grove']];
-function roadDist(x, y) {
-  let best = 1e9;
-  for (const [a, b] of ROADS) {
-    const A = place(a), B = place(b);
-    const mx = (A.x + B.x) / 2 + Math.sin(A.x * 0.01 + B.y) * 160;
-    const my = (A.y + B.y) / 2 + Math.cos(B.x * 0.01 + A.y) * 160;
-    for (let t = 0; t <= 1; t += 0.05) {
-      const px = (1 - t) * (1 - t) * A.x + 2 * (1 - t) * t * mx + t * t * B.x;
-      const py = (1 - t) * (1 - t) * A.y + 2 * (1 - t) * t * my + t * t * B.y;
-      best = Math.min(best, Math.hypot(x - px, y - py));
-    }
-  }
-  return best;
-}
-
-/* ---------- world dressing (seeded, deterministic) ---------- */
-const trees = [], rocks = [], flowers = [], houses = [], lamps = [];
-for (let i = 0; i < 900; i++) {
-  const x = rr(60, WORLD.w - 60), y = rr(60, WORLD.h - 60);
-  if (riverDist(x, y) < 120 || roadDist(x, y) < 70) continue;
-  if (PLACES.some(p => Math.hypot(x - p.x, y - p.y) < 260)) continue;
-  trees.push({ x, y, s: rr(0.7, 1.5), hue: rr(-14, 18), pine: rnd() < 0.45 });
-}
-for (let i = 0; i < 160; i++) rocks.push({ x: rr(40, WORLD.w - 40), y: rr(40, WORLD.h - 40), s: rr(6, 22) });
-for (let i = 0; i < 700; i++) {
-  const x = rr(30, WORLD.w - 30), y = rr(30, WORLD.h - 30);
-  if (riverDist(x, y) < 90) continue;
-  flowers.push({ x, y, c: ['#ffd1e8', '#fff3a6', '#c3b2ff', '#ffffff'][i % 4] });
-}
-const ROOFS = ['#c65b4e', '#b07a45', '#7a9e7e', '#5b7fa6', '#a65b8f'];
-for (const p of PLACES) {
-  const n = p.id === 'town' ? 12 : p.id === 'farm' ? 5 : 3;
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2 + rr(-0.3, 0.3), d = rr(120, 300);
-    houses.push({ x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d * 0.8, w: rr(64, 104), h: rr(52, 80), roof: ROOFS[i % ROOFS.length], town: p.id });
-  }
-  for (let i = 0; i < 6; i++) lamps.push({ x: p.x + rr(-320, 320), y: p.y + rr(-240, 240) });
-}
-const sheep = [];
-for (let i = 0; i < 26; i++) sheep.push({ x: 700 + rr(-420, 420), y: 1200 + rr(-320, 320), a: rr(0, 6.28), t: rr(0, 9) });
-
-/* ---------- people ---------- */
-const NPC_DEFS = [
-  { name: 'Elder Mara', home: 'town', color: '#8e5bd6', line: 'The festival lanterns need ember shards, dear.' },
-  { name: 'Baker Tobin', home: 'town', color: '#d68a5b', line: 'Fresh ember-buns! Mind the cart, it bites.' },
-  { name: 'Fisher Wren', home: 'lake', color: '#5b8fd6', line: 'Mirror Lake shows you who you were yesterday.' },
-  { name: 'Miller Pip', home: 'mill', color: '#d6c25b', line: 'Windmill turns, grain becomes gold. Almost.' },
-  { name: 'Keeper Sol', home: 'light', color: '#d65b5b', line: 'A lit lighthouse is a promise kept.' },
-  { name: 'Gardener Ivy', home: 'grove', color: '#5bd67a', line: 'The Old Grove remembers every footstep.' },
-  { name: 'Farmer June', home: 'farm', color: '#d65ba8', line: 'Sheep counted: twenty-six. Again. Always.' },
+const lake = { x: 3300, y: 1500, rx: 620, ry: 380 };
+const river = [[2600, 700], [2900, 1100], [3150, 1350], [3450, 1900], [3300, 2500], [3600, 3100], [3950, 3900]];
+const roads = [
+  [[1500, 2300], [1200, 1750], [900, 1200]],
+  [[1500, 2300], [2200, 2100], [2850, 1800], [3300, 1500]],
+  [[1500, 2300], [1100, 2700], [700, 3000]],
+  [[3300, 1500], [3800, 1200], [4200, 900]],
+  [[3300, 1500], [2600, 1000], [2600, 550]],
+  [[1500, 2300], [2500, 2700], [3600, 3000], [4600, 3300]],
 ];
-const npcs = NPC_DEFS.map(d => {
-  const p = place(d.home);
-  return { ...d, x: p.x + rr(-140, 140), y: p.y + rr(-110, 110), a: rr(0, 6.28), t: rr(0, 9), phase: rr(0, 6.28) };
-});
-
-/* ---------- quest chain ---------- */
-const QUESTS = [
-  { text: 'Talk to Elder Mara in Ember Town', target: () => npcs[0], kind: 'talk' },
-  { text: 'Gather 5 ember shards around the valley', target: null, kind: 'gather' },
-  { text: 'Bring the shards to Keeper Sol at the Lantern Lighthouse', target: () => npcs[4], kind: 'talk' },
-  { text: 'Fetch festival grain from Miller Pip at Windmill Hill', target: () => npcs[3], kind: 'talk' },
-  { text: 'Return to Ember Town and light the Lantern Festival', target: () => place('town'), kind: 'place' },
+const houses = [];
+for (let i = 0; i < 9; i++) houses.push({ x: 1500 + rr(-420, 420), y: 2300 + rr(-300, 300), w: rr(90, 140), hue: pick(["#b5654a", "#a0522d", "#c47b58", "#8f5a44"]), roof: pick(["#7a3b2e", "#5d6e8c", "#8c4a3a", "#4a6e5d"]) });
+houses.push({ x: 3900, y: 2900, w: 110, hue: "#9a7b5f", roof: "#6e4a3a" }, { x: 1150, y: 1050, w: 100, hue: "#b5654a", roof: "#7a3b2e" });
+const trees = [], pines = [], rocks = [], flowers = [], grassTufts = [];
+for (let i = 0; i < 260; i++) { const x = rr(80, WORLD.w - 80), y = rr(80, WORLD.h - 80); if (Math.hypot((x - lake.x) / lake.rx, (y - lake.y) / lake.ry) < 1.15) continue; (y < 1100 || x < 1300 && y > 2400 ? pines : trees).push({ x, y, s: rr(.7, 1.5), ph: rr(0, 6) }); }
+for (let i = 0; i < 90; i++) rocks.push({ x: rr(60, WORLD.w - 60), y: rr(60, WORLD.h - 60), s: rr(.5, 1.6) });
+for (let i = 0; i < 700; i++) flowers.push({ x: rr(40, WORLD.w - 40), y: rr(40, WORLD.h - 40), c: pick(["#ff8fab", "#ffd166", "#ffffff", "#c9b8ff", "#ff9d76"]), ph: rr(0, 6) });
+for (let i = 0; i < 900; i++) grassTufts.push({ x: rr(20, WORLD.w - 20), y: rr(20, WORLD.h - 20), ph: rr(0, 6) });
+const crystals = [];
+for (let i = 0; i < 14; i++) crystals.push({ x: rr(300, WORLD.w - 300), y: rr(300, WORLD.h - 300), got: false, ph: rr(0, 6) });
+const lanterns = LANDMARKS.slice(0, 6).map(l => ({ x: l.x + 130, y: l.y + 90, lit: false, name: l.name }));
+const npcs = [
+  { name: "Elder Mira", x: 1560, y: 2220, color: "#8e44ad", line: "The Lantern Festival is tonight, traveler. Help us light the vale!", home: [1560, 2220] },
+  { name: "Fisher Bram", x: 2850, y: 1650, color: "#2471a3", line: "Mirror Lake crystals glow brightest after rain.", home: [2850, 1650] },
+  { name: "Miller June", x: 980, y: 1320, color: "#b7950b", line: "The Gale Windmill turns even when the air is still. Magic, probably.", home: [980, 1320] },
+  { name: "Guard Theo", x: 4080, y: 1050, color: "#616a6b", line: "Slimes nest near the ruins. Swing with SPACE or J.", home: [4080, 1050] },
+  { name: "Herbalist Ana", x: 820, y: 2880, color: "#1e8449", line: "Whisperwood herbs mend hearts. Rest by a lantern.", home: [820, 2880] },
+  { name: "Smith Orin", x: 1420, y: 2420, color: "#935116", line: "That ember-cart? Press E to drive. She flies.", home: [1420, 2420] },
+  { name: "Kid Pip", x: 1650, y: 2380, color: "#e74c3c", line: "I hid crystals EVERYWHERE. Bet you can't find five!", home: [1650, 2380] },
 ];
-let shards = [];
-function scatterShards() {
-  shards = [];
-  const spots = [[1500, 900], [3200, 1500], [3900, 650], [2400, 2900], [700, 1200], [4300, 2900], [2400, 1800]];
-  for (const [x, y] of spots) shards.push({ x: x + rr(-260, 260), y: y + rr(-200, 200), got: false, phase: rr(0, 6.28) });
-}
-scatterShards();
+const sheep = Array.from({ length: 26 }, () => ({ x: rr(600, 2600), y: rr(1700, 3200), ph: rr(0, 6), vx: 0, vy: 0, t: rr(0, 4) }));
+const slimes = Array.from({ length: 12 }, () => ({ x: 3300 + rr(-500, 700), y: 3000 + rr(-450, 450), hp: 3, ph: rr(0, 6), vx: 0, vy: 0, dead: false, hue: pick(["#58d68d", "#5dade2", "#af7ac5"]) }));
+const cart = { x: 1380, y: 2520, angle: -0.6, speed: 0 };
+const particles = [], floaters = [], fireflies = Array.from({ length: 60 }, () => ({ x: rr(0, WORLD.w), y: rr(0, WORLD.h), ph: rr(0, 6) }));
+const clouds = Array.from({ length: 14 }, () => ({ x: rr(0, WORLD.w), y: rr(0, WORLD.h), s: rr(180, 420), v: rr(6, 16) }));
 
-/* ---------- state ---------- */
+/* ---------------- state ---------------- */
 const S = {
-  mode: 'title', // title | play | done
-  quest: 0, shardCount: 0, time: 0, dayT: 0.32, started: 0, finished: 0,
-  toast: '', toastT: 0, dialog: '', dialogT: 0, mapOpen: false,
-  particles: [], discovered: new Set(['town']),
+  mode: "title", time: 0.32, day: 1, weather: "clear", weatherT: 40,
+  cam: { x: 1500, y: 2300 }, shake: 0, msg: "", msgT: 0, dialog: null,
+  quest: 0, crystalsGot: 0, slimesBeat: 0, lanternsLit: 0, coins: 0, xp: 0, level: 1,
+  discovered: new Set(), waypoint: null, showMap: false, driving: false, won: false, t: 0,
 };
-const player = { x: 900, y: 2620, vx: 0, vy: 0, a: -Math.PI / 2, walk: 0, inCart: false, color: '#ffcf5c' };
-const cart = { x: 1010, y: 2620, a: 0, speed: 0 };
-const cam = { x: player.x, y: player.y };
+const P = { x: 1500, y: 2480, vx: 0, vy: 0, dir: 1, walk: 0, hp: 6, maxHp: 6, atk: 0, atkCd: 0, hurt: 0 };
+const QUESTS = [
+  { text: "Talk to Elder Mira in Ember Village", target: () => npcs[0] },
+  { text: "Collect 5 glow crystals", target: () => crystals.find(c => !c.got) },
+  { text: "Defeat 3 slimes at the Sunken Ruins", target: () => ({ x: 3600, y: 3000 }) },
+  { text: "Drive the ember-cart to Gale Windmill", target: () => LANDMARKS[1] },
+  { text: "Light 4 festival lanterns (press E)", target: () => lanterns.find(l => !l.lit) },
+  { text: "Climb Lantern Peak and light the beacon", target: () => LANDMARKS[6] },
+  { text: "Festival complete — free roam!", target: null },
+];
 const keys = {};
-let mouse = { x: W / 2, y: H / 2, down: false };
-let waypoint = null;
-
-/* ---------- sound (synthesised, optional) ---------- */
-let AC = null;
-function beep(freq, dur, type, vol) {
-  try {
-    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
-    const o = AC.createOscillator(), g = AC.createGain();
-    o.type = type || 'sine'; o.frequency.value = freq;
-    g.gain.setValueAtTime(vol || 0.06, AC.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + dur);
-    o.connect(g).connect(AC.destination); o.start(); o.stop(AC.currentTime + dur);
-  } catch (e) { /* silent */ }
-}
-const sfx = {
-  pickup() { beep(880, 0.18, 'sine', 0.07); setTimeout(() => beep(1320, 0.22, 'sine', 0.06), 90); },
-  quest() { [523, 659, 784].forEach((f, i) => setTimeout(() => beep(f, 0.3, 'triangle', 0.07), i * 120)); },
-  talk() { beep(440, 0.12, 'triangle', 0.05); },
-  cart() { beep(160, 0.25, 'sawtooth', 0.03); },
-  win() { [523, 659, 784, 1046, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, 0.4, 'triangle', 0.08), i * 160)); },
-};
-
-/* ---------- input ---------- */
-addEventListener('keydown', e => {
-  keys[e.key.toLowerCase()] = true;
-  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(e.key.toLowerCase())) e.preventDefault();
-  if (S.mode === 'title' && (e.key === 'Enter' || e.key === ' ')) startGame();
-  else if (S.mode === 'done' && e.key === 'Enter') location.reload();
-  else if (S.mode === 'play') {
-    if (e.key.toLowerCase() === 'e') tryInteract();
-    if (e.key.toLowerCase() === 'm') S.mapOpen = !S.mapOpen;
-  }
+addEventListener("keydown", e => { keys[e.key.toLowerCase()] = true; if ([" ", "arrowup", "arrowdown"].includes(e.key.toLowerCase())) e.preventDefault(); audio(); onKey(e.key.toLowerCase()); });
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+let mouse = { x: 0, y: 0 };
+cv.addEventListener("mousemove", e => { const r = cv.getBoundingClientRect(); mouse.x = (e.clientX - r.left) * W / r.width; mouse.y = (e.clientY - r.top) * H / r.height; });
+cv.addEventListener("click", () => {
+  audio();
+  if (S.mode === "title") { S.mode = "play"; say("Welcome to Embervale. Follow the golden quest marker!"); return; }
+  if (S.mode === "play") S.waypoint = { x: S.cam.x + mouse.x - W / 2, y: S.cam.y + mouse.y - H / 2 };
 });
-addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
-cv.addEventListener('mousemove', e => {
-  const r = cv.getBoundingClientRect();
-  mouse.x = (e.clientX - r.left) * W / r.width;
-  mouse.y = (e.clientY - r.top) * H / r.height;
-});
-cv.addEventListener('mousedown', e => {
-  mouse.down = true;
-  if (S.mode === 'title') { startGame(); return; }
-  if (S.mode === 'play') {
-    waypoint = { x: cam.x + mouse.x - W / 2, y: cam.y + mouse.y - H / 2 };
-    burst(waypoint.x, waypoint.y, '#ffffff', 8);
-    beep(660, 0.1, 'sine', 0.04);
-  }
-});
-addEventListener('mouseup', () => { mouse.down = false; });
+function onKey(k) {
+  if (S.mode === "title" && (k === "enter" || k === " ")) { S.mode = "play"; say("Welcome to Embervale. Follow the golden quest marker!"); return; }
+  if (k === "m") S.showMap = !S.showMap;
+  if (k === "p" || k === "escape") S.mode = S.mode === "pause" ? "play" : "pause";
+  if (k === "e" && S.mode === "play") interact();
+  if ((k === " " || k === "j") && S.mode === "play") attack();
+}
+function say(m) { S.msg = m; S.msgT = 4.5; }
+function floater(x, y, text, color) { floaters.push({ x, y, text, color: color || "#fff", t: 0 }); }
+function burst(x, y, color, n, spd) { for (let i = 0; i < n; i++) { const a = rr(0, 6.28), v = rr(spd * .3, spd); particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40, t: 0, life: rr(.4, 1.1), color, s: rr(2, 5) }); } }
 
-function startGame() {
-  if (S.mode !== 'title') return;
-  S.mode = 'play'; S.started = performance.now();
-  toast('Welcome to Embervale! Follow the golden arrow.');
-  sfx.quest();
-}
-function toast(t) { S.toast = t; S.toastT = 4.5; }
-function say(t) { S.dialog = t; S.dialogT = 5; }
-function burst(x, y, color, n) {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * 6.28, v = 40 + Math.random() * 130;
-    S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 50, life: 0.9, color, r: 2 + Math.random() * 3 });
-  }
-}
+/* ---------------- audio ---------------- */
+let AC = null, musicT = 0, noteI = 0;
+function audio() { if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } if (AC && AC.state === "suspended") AC.resume(); }
+function tone(f, d, type, vol, slide) { if (!AC) return; const o = AC.createOscillator(), g = AC.createGain(); o.type = type || "sine"; o.frequency.value = f; if (slide) o.frequency.exponentialRampToValueAtTime(slide, AC.currentTime + d); g.gain.setValueAtTime(vol || .08, AC.currentTime); g.gain.exponentialRampToValueAtTime(.001, AC.currentTime + d); o.connect(g).connect(AC.destination); o.start(); o.stop(AC.currentTime + d); }
+const sfx = { pickup: () => { tone(880, .15, "sine", .1); setTimeout(() => tone(1320, .2, "sine", .1), 70); }, hit: () => tone(220, .12, "square", .06, 90), hurt: () => tone(160, .25, "sawtooth", .08, 70), quest: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, .3, "triangle", .1), i * 110)), talk: () => tone(660, .08, "triangle", .06) };
+const SCALE = [262, 294, 330, 392, 440, 523, 587, 659];
+function music(dt) { if (!AC) return; musicT -= dt; if (musicT <= 0) { musicT = .42; const n = SCALE[[0, 2, 4, 7, 4, 2, 5, 4][noteI++ % 8]]; tone(n, .5, "triangle", .035); if (noteI % 4 === 0) tone(n / 2, 1.2, "sine", .04); } }
 
-function nearestNpc() {
-  let best = null, bd = 95;
-  for (const n of npcs) { const d = dist(player, n); if (d < bd) { bd = d; best = n; } }
-  return best;
-}
-function tryInteract() {
-  if (player.inCart) {
-    player.inCart = false;
-    player.x = cart.x + Math.cos(cart.a + Math.PI / 2) * 46;
-    player.y = cart.y + Math.sin(cart.a + Math.PI / 2) * 46;
-    toast('You hop off the ember-cart.');
-    return;
-  }
-  if (dist(player, cart) < 95) {
-    player.inCart = true; sfx.cart();
-    toast('Driving the ember-cart! WASD to drive, E to hop off.');
-    return;
-  }
-  const n = nearestNpc();
-  if (n) talkTo(n);
-}
-function talkTo(n) {
-  sfx.talk();
-  const q = QUESTS[S.quest];
-  if (q && q.kind === 'talk' && q.target() === n) {
-    advanceQuest(n.name + ': "' + questLine(S.quest) + '"');
-  } else {
-    say(n.name + ': "' + n.line + '"');
-  }
-}
-function questLine(i) {
-  return [
-    'Ah, a willing pair of feet! Gather 5 ember shards scattered by the landmarks, then take them to Keeper Sol at the lighthouse.',
-    '',
-    'Shards! Splendid. The lanterns will glow again. Now fetch festival grain from Miller Pip on Windmill Hill — the cart is faster than feet.',
-    'Grain for the festival, coming up. Take it home to Ember Town and light the lanterns!',
-    '',
-  ][i] || '';
-}
-function advanceQuest(msg) {
-  if (msg) say(msg);
-  S.quest++;
-  sfx.quest();
-  if (S.quest >= QUESTS.length) finishGame();
-  else toast('Quest updated: ' + QUESTS[S.quest].text);
-}
-function finishGame() {
-  S.mode = 'done'; S.finished = performance.now();
-  sfx.win();
-  for (let i = 0; i < 5; i++) {
-    setTimeout(() => burst(player.x + rr(-260, 260), player.y + rr(-220, 60),
-      ['#ffb454', '#ff8a7a', '#7fd4ff', '#9fe870', '#ffd1e8'][i], 42), i * 220);
-  }
-}
-
-/* ---------- update ---------- */
-function update(dt) {
-  S.time += dt;
-  S.dayT = (S.dayT + dt / 240) % 1; // a full day every 4 minutes
-  if (S.toastT > 0) S.toastT -= dt;
-  if (S.dialogT > 0) S.dialogT -= dt;
-  for (const p of S.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 190 * dt; p.life -= dt; }
-  S.particles = S.particles.filter(p => p.life > 0);
-  // villagers stroll around their home landmark
-  for (const n of npcs) {
-    n.t -= dt;
-    if (n.t <= 0) { n.t = rr(2, 6); n.a = rr(0, 6.28); }
-    const home = place(n.home);
-    if (Math.hypot(n.x - home.x, n.y - home.y) > 300) n.a = Math.atan2(home.y - n.y, home.x - n.x);
-    n.x += Math.cos(n.a) * 34 * dt; n.y += Math.sin(n.a) * 34 * dt;
-  }
-  for (const s of sheep) {
-    s.t -= dt;
-    if (s.t <= 0) { s.t = rr(2, 7); s.a = rr(0, 6.28); }
-    if (Math.hypot(s.x - 700, s.y - 1200) > 520) s.a = Math.atan2(1200 - s.y, 700 - s.x);
-    s.x += Math.cos(s.a) * 22 * dt; s.y += Math.sin(s.a) * 22 * dt;
-  }
-  if (S.mode !== 'play') { cam.x += (player.x - cam.x) * 0.05; cam.y += (player.y - cam.y) * 0.05; return; }
-
-  let mx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
-  let my = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
-  if (player.inCart) {
-    const accel = my !== 0 ? -my * 520 : 0;
-    cart.speed += accel * dt;
-    cart.speed *= Math.pow(0.35, dt);
-    cart.speed = clamp(cart.speed, -260, 560);
-    if (Math.abs(cart.speed) > 8) cart.a += mx * 1.9 * dt * Math.sign(cart.speed);
-    cart.x = clamp(cart.x + Math.cos(cart.a) * cart.speed * dt, 50, WORLD.w - 50);
-    cart.y = clamp(cart.y + Math.sin(cart.a) * cart.speed * dt, 50, WORLD.h - 50);
-    player.x = cart.x; player.y = cart.y; player.a = cart.a;
-    if (Math.abs(cart.speed) > 220 && Math.random() < 0.5)
-      S.particles.push({ x: cart.x - Math.cos(cart.a) * 34, y: cart.y - Math.sin(cart.a) * 34, vx: rr(-20, 20), vy: rr(-40, -5), life: 0.6, color: '#ffb454', r: 3 });
-  } else {
-    if (mx === 0 && my === 0 && waypoint) {
-      const d = dist(player, waypoint);
-      if (d < 16) waypoint = null;
-      else { mx = (waypoint.x - player.x) / d; my = (waypoint.y - player.y) / d; }
-    } else if (mx !== 0 || my !== 0) waypoint = null;
-    const len = Math.hypot(mx, my) || 1;
-    let speed = keys['shift'] ? 345 : 225;
-    if (riverDist(player.x, player.y) < 62) speed *= 0.45; // wading
-    if (mx !== 0 || my !== 0) {
-      player.x = clamp(player.x + mx / len * speed * dt, 40, WORLD.w - 40);
-      player.y = clamp(player.y + my / len * speed * dt, 40, WORLD.h - 40);
-      player.a = Math.atan2(my, mx);
-      player.walk += dt * (keys['shift'] ? 13 : 9);
-    }
-  }
-  cam.x += (player.x - cam.x) * Math.min(1, dt * 5);
-  cam.y += (player.y - cam.y) * Math.min(1, dt * 5);
-
-  // discover landmarks
-  for (const p of PLACES) {
-    if (!S.discovered.has(p.id) && dist(player, p) < 340) {
-      S.discovered.add(p.id);
-      toast('Discovered: ' + p.name + '  (' + S.discovered.size + '/' + PLACES.length + ')');
-      sfx.pickup();
-    }
-  }
-  // gather shards
-  for (const sh of shards) {
-    if (!sh.got && dist(player, sh) < 58) {
-      sh.got = true; S.shardCount++;
-      burst(sh.x, sh.y, '#ffb454', 26); sfx.pickup();
-      toast('Ember shard ' + S.shardCount + ' / 5');
-      if (S.quest === 1 && S.shardCount >= 5) advanceQuest('You hold five warm shards. To the lighthouse!');
-    }
-  }
-  // final delivery
-  if (S.quest === 4 && dist(player, place('town')) < 260) {
-    advanceQuest('The lanterns rise over Ember Town...');
-  }
-}
-
-/* ---------- drawing helpers ---------- */
-function dayLight() { // 0 night .. 1 noon
-  return clamp(Math.sin(S.dayT * Math.PI * 2 - Math.PI / 2) * 0.5 + 0.62, 0.12, 1);
-}
-function shadow(x, y, rx, ry) {
-  ctx.fillStyle = 'rgba(20,40,25,0.28)';
-  ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, 6.29); ctx.fill();
-}
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-}
-function text(str, x, y, size, color, align, weight) {
-  ctx.font = (weight || 600) + ' ' + size + 'px system-ui, "Segoe UI", sans-serif';
-  ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle';
-  ctx.fillStyle = color; ctx.fillText(str, x, y);
-}
-
-function drawWorld() {
-  const ox = W / 2 - cam.x, oy = H / 2 - cam.y;
-  const view = { x0: cam.x - W / 2 - 160, y0: cam.y - H / 2 - 160, x1: cam.x + W / 2 + 160, y1: cam.y + H / 2 + 160 };
-  const vis = o => o.x > view.x0 && o.x < view.x1 && o.y > view.y0 && o.y < view.y1;
-  // meadow base with soft patchwork
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#7fb85c'); g.addColorStop(1, '#5d9c48');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  ctx.save(); ctx.translate(ox, oy);
-  for (let gx = Math.floor(view.x0 / 400) * 400; gx < view.x1; gx += 400) {
-    for (let gy = Math.floor(view.y0 / 400) * 400; gy < view.y1; gy += 400) {
-      const n = Math.sin(gx * 0.013 + gy * 0.017) * 0.5 + 0.5;
-      ctx.fillStyle = 'rgba(' + (140 + n * 60) + ',' + (190 + n * 40) + ',90,0.16)';
-      ctx.beginPath(); ctx.ellipse(gx + 200, gy + 200, 300, 210, n, 0, 6.29); ctx.fill();
-    }
-  }
-  // sunfield wheat + grove moss tints
-  ctx.fillStyle = 'rgba(240,205,105,0.35)';
-  ctx.beginPath(); ctx.ellipse(700, 1200, 560, 400, 0.3, 0, 6.29); ctx.fill();
-  ctx.fillStyle = 'rgba(46,110,66,0.35)';
-  ctx.beginPath(); ctx.ellipse(2400, 2900, 620, 440, -0.2, 0, 6.29); ctx.fill();
+/* ---------------- terrain (pre-rendered) ---------------- */
+const terrain = document.createElement("canvas"); terrain.width = WORLD.w / 2; terrain.height = WORLD.h / 2;
+(function paintTerrain() {
+  const g = terrain.getContext("2d"); g.scale(.5, .5);
+  const grad = g.createLinearGradient(0, 0, 0, WORLD.h);
+  grad.addColorStop(0, "#8fae7a"); grad.addColorStop(.35, "#6fae5f"); grad.addColorStop(.7, "#57a05a"); grad.addColorStop(1, "#3f7d4e");
+  g.fillStyle = grad; g.fillRect(0, 0, WORLD.w, WORLD.h);
+  // biome washes: snow north, ember south-east, sand by lake, deep forest west
+  const wash = (x, y, r, c) => { const rg = g.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, c); rg.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = rg; g.fillRect(x - r, y - r, r * 2, r * 2); };
+  wash(2600, 300, 1300, "rgba(240,246,255,.85)"); wash(4600, 3400, 1100, "rgba(90,50,40,.8)");
+  wash(700, 3100, 1100, "rgba(30,80,45,.55)"); wash(3300, 1500, 950, "rgba(232,213,160,.7)");
+  wash(1500, 2300, 800, "rgba(255,214,140,.35)"); wash(4200, 900, 800, "rgba(150,140,190,.4)");
+  for (let i = 0; i < 2600; i++) { g.fillStyle = `rgba(${40 + rnd() * 60 | 0},${110 + rnd() * 70 | 0},${50 + rnd() * 40 | 0},.25)`; g.beginPath(); g.ellipse(rr(0, WORLD.w), rr(0, WORLD.h), rr(20, 130), rr(12, 60), rr(0, 3), 0, 7); g.fill(); }
   // roads
-  ctx.lineCap = 'round';
-  for (const [a, b] of ROADS) {
-    const A = place(a), B = place(b);
-    const mx = (A.x + B.x) / 2 + Math.sin(A.x * 0.01 + B.y) * 160;
-    const my = (A.y + B.y) / 2 + Math.cos(B.x * 0.01 + A.y) * 160;
-    for (const [wdt, col] of [[46, '#c9a86a'], [36, '#dec084']]) {
-      ctx.strokeStyle = col; ctx.lineWidth = wdt;
-      ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.quadraticCurveTo(mx, my, B.x, B.y); ctx.stroke();
-    }
-  }
+  g.lineCap = "round"; g.lineJoin = "round";
+  for (const road of roads) { for (const [wdt, col] of [[46, "#a98a5f"], [36, "#c9ab77"], [24, "#dec493"]]) { g.strokeStyle = col; g.lineWidth = wdt; g.beginPath(); road.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); } }
   // river + lake
-  ctx.strokeStyle = '#4fa8d8'; ctx.lineWidth = 118;
-  ctx.beginPath(); ctx.moveTo(RIVER[0][0], RIVER[0][1]);
-  for (let i = 1; i < RIVER.length - 1; i++) {
-    const xc = (RIVER[i][0] + RIVER[i + 1][0]) / 2, yc = (RIVER[i][1] + RIVER[i + 1][1]) / 2;
-    ctx.quadraticCurveTo(RIVER[i][0], RIVER[i][1], xc, yc);
-  }
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(190,235,255,0.55)'; ctx.lineWidth = 30; ctx.stroke();
-  const lg = ctx.createRadialGradient(3200, 1500, 60, 3200, 1500, 460);
-  lg.addColorStop(0, '#8fd8f2'); lg.addColorStop(1, '#4fa8d8');
-  ctx.fillStyle = lg;
-  ctx.beginPath(); ctx.ellipse(3200, 1500, 470, 340, 0.25, 0, 6.29); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 3;
-  for (let i = 0; i < 7; i++) {
-    const a = S.time * 0.25 + i * 0.9;
-    ctx.beginPath();
-    ctx.ellipse(3200 + Math.cos(a) * 220, 1500 + Math.sin(a) * 150, 66, 14, 0.2, 0, 6.29); ctx.stroke();
-  }
-  // falls
-  ctx.fillStyle = '#9aa5ad';
-  ctx.beginPath(); ctx.moveTo(3720, 640); ctx.lineTo(3900, 330); ctx.lineTo(4090, 640); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = 'rgba(220,245,255,0.9)';
-  ctx.fillRect(3878, 400, 44, 250);
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  for (let i = 0; i < 9; i++) {
-    const fx = 3860 + (i * 37) % 90, fy = 640 + Math.sin(S.time * 5 + i) * 8;
-    ctx.beginPath(); ctx.ellipse(fx, fy, 26, 10, 0, 0, 6.29); ctx.fill();
-  }
-  // flowers & rocks
-  for (const f of flowers) if (vis(f)) { ctx.fillStyle = f.c; ctx.beginPath(); ctx.arc(f.x, f.y, 3.4, 0, 6.29); ctx.fill(); }
-  for (const r of rocks) if (vis(r)) {
-    shadow(r.x, r.y + r.s * 0.5, r.s, r.s * 0.4);
-    ctx.fillStyle = '#98a0a6'; ctx.beginPath(); ctx.ellipse(r.x, r.y, r.s, r.s * 0.75, 0.4, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#b7bfc6'; ctx.beginPath(); ctx.ellipse(r.x - r.s * 0.25, r.y - r.s * 0.25, r.s * 0.55, r.s * 0.4, 0.4, 0, 6.29); ctx.fill();
-  }
-  // houses
-  for (const hse of houses) if (vis(hse)) drawHouse(hse);
-  drawWindmill(); drawLighthouse(); drawTownHall();
-  // trees sorted by y for depth
-  const sortedTrees = trees.filter(vis).sort((a, b) => a.y - b.y);
-  for (const t of sortedTrees) if (t.y < player.y) drawTree(t);
-  for (const s of sheep) if (vis(s)) drawSheep(s);
-  for (const n of npcs) if (vis(n)) drawPerson(n.x, n.y, n.color, n.a, S.time * 6 + n.phase, n.name);
-  drawCart();
-  if (!player.inCart) drawPerson(player.x, player.y, player.color, player.a, player.walk, 'You', true);
-  for (const t of sortedTrees) if (t.y >= player.y) drawTree(t);
-  // lamps
-  for (const l of lamps) if (vis(l)) {
-    ctx.strokeStyle = '#5a4632'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.moveTo(l.x, l.y); ctx.lineTo(l.x, l.y - 34); ctx.stroke();
-    const glow = ctx.createRadialGradient(l.x, l.y - 40, 2, l.x, l.y - 40, 46);
-    glow.addColorStop(0, 'rgba(255,190,90,0.95)'); glow.addColorStop(1, 'rgba(255,190,90,0)');
-    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(l.x, l.y - 40, 46, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#ffd98a'; ctx.beginPath(); ctx.arc(l.x, l.y - 40, 6, 0, 6.29); ctx.fill();
-  }
-  // shards
-  for (const sh of shards) if (!sh.got && vis(sh)) {
-    const bob = Math.sin(S.time * 2.6 + sh.phase) * 7;
-    const glow = ctx.createRadialGradient(sh.x, sh.y + bob, 2, sh.x, sh.y + bob, 52);
-    glow.addColorStop(0, 'rgba(255,170,70,0.9)'); glow.addColorStop(1, 'rgba(255,170,70,0)');
-    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(sh.x, sh.y + bob, 52, 0, 6.29); ctx.fill();
-    ctx.save(); ctx.translate(sh.x, sh.y + bob); ctx.rotate(S.time * 1.6 + sh.phase);
-    ctx.fillStyle = '#ffb454';
-    ctx.beginPath(); ctx.moveTo(0, -17); ctx.lineTo(11, 0); ctx.lineTo(0, 17); ctx.lineTo(-11, 0); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#ffe2ae';
-    ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(6, 0); ctx.lineTo(0, 10); ctx.lineTo(-6, 0); ctx.closePath(); ctx.fill();
-    ctx.restore();
-  }
-  // quest beacon
-  const tgt = questTarget();
-  if (tgt && S.mode === 'play') {
-    const pulse = 30 + Math.sin(S.time * 4) * 8;
-    ctx.strokeStyle = 'rgba(255,200,80,0.9)'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.ellipse(tgt.x, tgt.y + 16, pulse, pulse * 0.42, 0, 0, 6.29); ctx.stroke();
-    ctx.fillStyle = '#ffc850';
-    const by = tgt.y - 74 + Math.sin(S.time * 3.4) * 7;
-    ctx.beginPath(); ctx.moveTo(tgt.x, by + 20); ctx.lineTo(tgt.x - 13, by); ctx.lineTo(tgt.x + 13, by); ctx.closePath(); ctx.fill();
-  }
-  if (waypoint) {
-    ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(waypoint.x, waypoint.y, 13 + Math.sin(S.time * 6) * 3, 0, 6.29); ctx.stroke();
-  }
-  for (const p of S.particles) {
-    ctx.globalAlpha = clamp(p.life, 0, 1);
-    ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.fill();
-  }
+  for (const [wdt, col] of [[90, "#3d7ea6"], [64, "#57a8cf"], [36, "#8fd0ee"]]) { g.strokeStyle = col; g.lineWidth = wdt; g.beginPath(); river.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.stroke(); }
+  const lg = g.createRadialGradient(lake.x - 150, lake.y - 100, 60, lake.x, lake.y, lake.rx);
+  lg.addColorStop(0, "#aee6ff"); lg.addColorStop(.6, "#57a8cf"); lg.addColorStop(1, "#2f6f96");
+  g.fillStyle = lg; g.beginPath(); g.ellipse(lake.x, lake.y, lake.rx, lake.ry, 0, 0, 7); g.fill();
+  g.strokeStyle = "rgba(255,255,255,.5)"; g.lineWidth = 5; g.beginPath(); g.ellipse(lake.x, lake.y, lake.rx - 14, lake.ry - 14, 0, 0, 7); g.stroke();
+  // peak + castle hill + ruins plaza
+  const hill = (x, y, r, c1, c2) => { const rg = g.createRadialGradient(x, y - r * .3, r * .1, x, y, r); rg.addColorStop(0, c1); rg.addColorStop(1, c2); g.fillStyle = rg; g.beginPath(); g.ellipse(x, y, r, r * .72, 0, 0, 7); g.fill(); };
+  hill(2600, 560, 520, "#ffffff", "#b9c9d9"); hill(4200, 950, 480, "#9aa3b8", "#6d7690"); hill(3600, 3000, 460, "#cbb693", "#9a8560"); hill(4600, 3300, 420, "#7a4a3a", "#4a2c22");
+  g.fillStyle = "rgba(255,120,60,.8)"; g.beginPath(); g.ellipse(4600, 3300, 130, 80, 0, 0, 7); g.fill();
+  g.fillStyle = "#ffd166"; g.beginPath(); g.ellipse(4600, 3300, 70, 42, 0, 0, 7); g.fill();
+})();
+
+/* ---------------- drawing helpers ---------------- */
+const camX = () => clamp(S.cam.x - W / 2, 0, WORLD.w - W) + (S.shake ? rr(-S.shake, S.shake) : 0);
+const camY = () => clamp(S.cam.y - H / 2, 0, WORLD.h - H) + (S.shake ? rr(-S.shake, S.shake) : 0);
+function shadow(x, y, rx) { ctx.fillStyle = "rgba(20,40,25,.3)"; ctx.beginPath(); ctx.ellipse(x, y, rx, rx * .36, 0, 0, 7); ctx.fill(); }
+function glow(x, y, r, color, a) { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, color); g.addColorStop(1, "rgba(0,0,0,0)"); ctx.save(); ctx.globalAlpha = a; ctx.globalCompositeOperation = "lighter"; ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); ctx.restore(); }
+function label(x, y, text, color) { ctx.font = "bold 15px Georgia,serif"; ctx.textAlign = "center"; ctx.fillStyle = "rgba(0,0,0,.45)"; const w = ctx.measureText(text).width + 16; ctx.beginPath(); ctx.roundRect(x - w / 2, y - 14, w, 22, 11); ctx.fill(); ctx.fillStyle = color || "#fff"; ctx.fillText(text, x, y + 2); }
+
+function drawTree(t, pine) {
+  const sway = Math.sin(S.t * 1.3 + t.ph) * 3 * t.s;
+  shadow(t.x, t.y, 34 * t.s);
+  ctx.fillStyle = "#6b4a2f"; ctx.fillRect(t.x - 5 * t.s, t.y - 34 * t.s, 10 * t.s, 36 * t.s);
+  if (pine) { for (let i = 0; i < 3; i++) { const wdt = (52 - i * 13) * t.s, yy = t.y - (30 + i * 34) * t.s; ctx.fillStyle = ["#2d6a4f", "#35855f", "#40916c"][i]; ctx.beginPath(); ctx.moveTo(t.x - wdt + sway * i * .4, yy); ctx.lineTo(t.x + wdt + sway * i * .4, yy); ctx.lineTo(t.x + sway * i * .4, yy - 52 * t.s); ctx.fill(); } }
+  else { const cols = ["#2f7d3a", "#3da34a", "#57b95e", "#7cc96f"]; for (let i = 0; i < 5; i++) { const a = i / 5 * 6.28 + t.ph, bx = t.x + Math.cos(a) * 26 * t.s + sway, by = t.y - 72 * t.s + Math.sin(a) * 16 * t.s; ctx.fillStyle = cols[i % 4]; ctx.beginPath(); ctx.arc(bx, by, 34 * t.s, 0, 7); ctx.fill(); } ctx.fillStyle = "#8fd07a"; ctx.beginPath(); ctx.arc(t.x - 12 * t.s + sway, t.y - 92 * t.s, 22 * t.s, 0, 7); ctx.fill(); }
+}
+function drawHouse(h) {
+  shadow(h.x, h.y + 8, h.w * .62);
+  ctx.fillStyle = h.hue; ctx.fillRect(h.x - h.w / 2, h.y - h.w * .62, h.w, h.w * .62);
+  ctx.fillStyle = "rgba(255,255,255,.14)"; ctx.fillRect(h.x - h.w / 2, h.y - h.w * .62, h.w * .3, h.w * .62);
+  ctx.fillStyle = h.roof; ctx.beginPath(); ctx.moveTo(h.x - h.w * .62, h.y - h.w * .6); ctx.lineTo(h.x, h.y - h.w * 1.18); ctx.lineTo(h.x + h.w * .62, h.y - h.w * .6); ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.beginPath(); ctx.moveTo(h.x, h.y - h.w * 1.18); ctx.lineTo(h.x + h.w * .62, h.y - h.w * .6); ctx.lineTo(h.x, h.y - h.w * .6); ctx.fill();
+  ctx.fillStyle = "#5d4037"; ctx.fillRect(h.x - 13, h.y - 44, 26, 44);
+  const night = darkness() > .25;
+  for (const dx of [-h.w * .32, h.w * .32]) { ctx.fillStyle = night ? "#ffd166" : "#bfe8ff"; ctx.fillRect(h.x + dx - 11, h.y - h.w * .45, 22, 22); ctx.strokeStyle = "#5d4037"; ctx.lineWidth = 3; ctx.strokeRect(h.x + dx - 11, h.y - h.w * .45, 22, 22); if (night) glow(h.x + dx, h.y - h.w * .34, 60, "rgba(255,190,80,.8)", .5); }
+  ctx.fillStyle = "#8d8d8d"; ctx.fillRect(h.x + h.w * .28, h.y - h.w * 1.05, 16, 34);
+  if (Math.random() < .25) particles.push({ x: h.x + h.w * .28 + 8, y: h.y - h.w * 1.08, vx: rr(4, 12), vy: rr(-26, -16), t: 0, life: rr(1.4, 2.4), color: "rgba(255,255,255,.7)", s: rr(5, 10), smoke: true });
+}
+function drawWindmill(x, y) {
+  shadow(x, y + 10, 90);
+  ctx.fillStyle = "#e8dcc3"; ctx.beginPath(); ctx.moveTo(x - 55, y); ctx.lineTo(x - 34, y - 190); ctx.lineTo(x + 34, y - 190); ctx.lineTo(x + 55, y); ctx.fill();
+  ctx.fillStyle = "#7a3b2e"; ctx.beginPath(); ctx.moveTo(x - 48, y - 185); ctx.lineTo(x, y - 250); ctx.lineTo(x + 48, y - 185); ctx.fill();
+  ctx.fillStyle = "#5d4037"; ctx.fillRect(x - 16, y - 58, 32, 58);
+  ctx.fillStyle = "#ffd166"; ctx.fillRect(x - 12, y - 150, 24, 28);
+  const a = S.t * .7;
+  for (let i = 0; i < 4; i++) { ctx.save(); ctx.translate(x, y - 205); ctx.rotate(a + i * Math.PI / 2); ctx.fillStyle = "rgba(255,248,225,.92)"; ctx.fillRect(8, -13, 118, 26); ctx.fillStyle = "#a98a5f"; ctx.fillRect(0, -3, 126, 6); ctx.restore(); }
+  ctx.fillStyle = "#7a3b2e"; ctx.beginPath(); ctx.arc(x, y - 205, 13, 0, 7); ctx.fill();
+}
+function drawCastle(x, y) {
+  shadow(x, y + 14, 190);
+  const wall = (wx, wy, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(wx, wy, w, h); ctx.fillStyle = "rgba(255,255,255,.13)"; ctx.fillRect(wx, wy, w * .28, h); };
+  wall(x - 150, y - 150, 300, 150, "#8b93a7");
+  for (const dx of [-170, 110]) { wall(x + dx, y - 260, 62, 260, "#7c8499"); ctx.fillStyle = "#4a4e8c"; ctx.beginPath(); ctx.moveTo(x + dx - 8, y - 258); ctx.lineTo(x + dx + 31, y - 340); ctx.lineTo(x + dx + 70, y - 258); ctx.fill(); ctx.fillStyle = "#e74c3c"; ctx.beginPath(); ctx.moveTo(x + dx + 31, y - 340); ctx.lineTo(x + dx + 31 + 34 + Math.sin(S.t * 4 + dx) * 5, y - 330); ctx.lineTo(x + dx + 31, y - 318); ctx.fill(); }
+  wall(x - 45, y - 300, 90, 300, "#98a0b5");
+  ctx.fillStyle = "#5d5fa8"; ctx.beginPath(); ctx.moveTo(x - 58, y - 298); ctx.lineTo(x, y - 400); ctx.lineTo(x + 58, y - 298); ctx.fill();
+  ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.moveTo(x, y - 400); ctx.lineTo(x + 42 + Math.sin(S.t * 4) * 6, y - 388); ctx.lineTo(x, y - 374); ctx.fill();
+  ctx.fillStyle = "#3a2e4a"; ctx.beginPath(); ctx.arc(x, y, 34, Math.PI, 0); ctx.fillRect(x - 34, y - 2, 68, 4); ctx.fill();
+  for (const [dx, dy] of [[-140, -220], [140, -220], [0, -250], [-90, -110], [90, -110]]) { ctx.fillStyle = darkness() > .25 ? "#ffd166" : "#2c3550"; ctx.fillRect(x + dx - 8, y + dy, 16, 26); }
+}
+function drawRuins(x, y) {
+  for (let i = 0; i < 6; i++) { const a = i / 6 * 6.28, px = x + Math.cos(a) * 190, py = y + Math.sin(a) * 120, hgt = [150, 90, 170, 60, 140, 110][i]; shadow(px, py, 36); ctx.fillStyle = "#cbb693"; ctx.fillRect(px - 20, py - hgt, 40, hgt); ctx.fillStyle = "#a98f66"; ctx.fillRect(px - 26, py - hgt - 14, 52, 16); ctx.fillRect(px - 26, py - 12, 52, 12); ctx.strokeStyle = "rgba(90,70,40,.4)"; ctx.lineWidth = 2; for (let yy = py - hgt + 26; yy < py - 16; yy += 26) { ctx.beginPath(); ctx.moveTo(px - 20, yy); ctx.lineTo(px + 20, yy); ctx.stroke(); } }
+  glow(x, y - 30, 150, "rgba(255,157,118,.7)", .35 + Math.sin(S.t * 2) * .1);
+  ctx.fillStyle = "#ff9d76"; ctx.beginPath(); ctx.moveTo(x, y - 90 + Math.sin(S.t * 2) * 8); ctx.lineTo(x + 26, y - 30); ctx.lineTo(x, y + 6); ctx.lineTo(x - 26, y - 30); ctx.fill();
+}
+function drawPeak(x, y) {
+  ctx.fillStyle = "#aebfd2"; ctx.beginPath(); ctx.moveTo(x - 300, y + 190); ctx.lineTo(x, y - 330); ctx.lineTo(x + 300, y + 190); ctx.fill();
+  ctx.fillStyle = "#8fa5bd"; ctx.beginPath(); ctx.moveTo(x, y - 330); ctx.lineTo(x + 300, y + 190); ctx.lineTo(x + 40, y + 190); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(x - 92, y - 168); ctx.lineTo(x, y - 330); ctx.lineTo(x + 92, y - 168); ctx.lineTo(x + 40, y - 196); ctx.lineTo(x, y - 158); ctx.lineTo(x - 46, y - 200); ctx.fill();
+  const lit = S.won;
+  ctx.fillStyle = "#6b4a2f"; ctx.fillRect(x - 6, y - 392, 12, 66);
+  glow(x, y - 410, lit ? 260 : 90, "rgba(255,180,70,.95)", lit ? .9 : .45);
+  ctx.fillStyle = lit ? "#ffe9a8" : "#ffb347"; ctx.beginPath(); ctx.arc(x, y - 410, lit ? 26 : 15, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#7a3b2e"; ctx.lineWidth = 4; ctx.strokeRect(x - 20, y - 434, 40, 48);
+}
+function drawPerson(x, y, color, dir, walk, name, isPlayer) {
+  shadow(x, y + 4, 20);
+  const bob = Math.abs(Math.sin(walk)) * 4, leg = Math.sin(walk) * 10;
+  ctx.strokeStyle = "#3a3a4a"; ctx.lineWidth = 7; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x, y - 22 - bob); ctx.lineTo(x - leg * .7, y); ctx.moveTo(x, y - 22 - bob); ctx.lineTo(x + leg * .7, y); ctx.stroke();
+  ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(x - 15, y - 18 - bob); ctx.quadraticCurveTo(x - 18, y - 58 - bob, x, y - 62 - bob); ctx.quadraticCurveTo(x + 18, y - 58 - bob, x + 15, y - 18 - bob); ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,.2)"; ctx.beginPath(); ctx.moveTo(x, y - 62 - bob); ctx.quadraticCurveTo(x + 18, y - 58 - bob, x + 15, y - 18 - bob); ctx.lineTo(x, y - 18 - bob); ctx.fill();
+  ctx.fillStyle = "#ffd166"; ctx.fillRect(x - 14, y - 34 - bob, 28, 6);
+  ctx.fillStyle = "#f2c79b"; ctx.beginPath(); ctx.arc(x, y - 74 - bob, 13, 0, 7); ctx.fill();
+  ctx.fillStyle = isPlayer ? "#e67e22" : "#5d4037"; ctx.beginPath(); ctx.arc(x, y - 80 - bob, 13, Math.PI, 0); ctx.fill();
+  if (isPlayer) { ctx.fillStyle = "#e67e22"; ctx.beginPath(); ctx.moveTo(x - 13, y - 82 - bob); ctx.lineTo(x + 4 * dir, y - 108 - bob); ctx.lineTo(x + 13, y - 82 - bob); ctx.fill(); }
+  ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(x + 5 * dir, y - 73 - bob, 2.2, 0, 7); ctx.fill();
+  if (name) label(x, y - 112 - bob, name, isPlayer ? "#ffd166" : "#fff");
+}
+function drawPlayer() {
+  if (P.hurt > 0 && Math.floor(S.t * 14) % 2) ctx.globalAlpha = .45;
+  drawPerson(P.x, P.y, "#2471a3", P.dir, P.walk, null, true);
+  // sword
+  const sw = P.atk > 0 ? (0.22 - P.atk) / 0.22 : 0;
+  ctx.save(); ctx.translate(P.x + 14 * P.dir, P.y - 46); ctx.rotate(P.dir * (P.atk > 0 ? -2 + sw * 2.6 : .5));
+  ctx.fillStyle = "#dfe6ee"; ctx.fillRect(0, -3, 42, 6); ctx.beginPath(); ctx.moveTo(42, -3); ctx.lineTo(54, 0); ctx.lineTo(42, 3); ctx.fill();
+  ctx.fillStyle = "#7a3b2e"; ctx.fillRect(-10, -3, 10, 6); ctx.fillStyle = "#ffd166"; ctx.fillRect(0, -8, 5, 16); ctx.restore();
+  if (P.atk > 0) { ctx.strokeStyle = "rgba(180,230,255,.75)"; ctx.lineWidth = 7; ctx.beginPath(); ctx.arc(P.x, P.y - 40, 58, P.dir > 0 ? -1.2 + sw * 2 : 2.2 - sw * 2, P.dir > 0 ? -.2 + sw * 2 : 3.2 - sw * 2); ctx.stroke(); }
   ctx.globalAlpha = 1;
-  // landmark name plates
-  for (const p of PLACES) if (vis(p)) {
-    ctx.font = '700 21px system-ui, sans-serif';
-    const wdt = ctx.measureText(p.name).width + 30;
-    ctx.fillStyle = 'rgba(24,38,28,0.72)';
-    roundRect(p.x - wdt / 2, p.y - 196, wdt, 34, 17); ctx.fill();
-    text(p.name, p.x, p.y - 178, 21, '#fff6e0', 'center', 700);
-  }
+}
+function drawCart() {
+  ctx.save(); ctx.translate(cart.x, cart.y); ctx.rotate(cart.angle);
+  shadow(0, 16, 52);
+  ctx.fillStyle = "#8a5a33"; ctx.beginPath(); ctx.roundRect(-52, -30, 104, 60, 14); ctx.fill();
+  ctx.fillStyle = "#a9713f"; ctx.beginPath(); ctx.roundRect(-46, -24, 92, 48, 10); ctx.fill();
+  ctx.fillStyle = "#e74c3c"; ctx.beginPath(); ctx.roundRect(-30, -34, 62, 20, 9); ctx.fill();
+  glow(52, 0, 70, "rgba(255,150,60,.9)", .8);
+  ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.arc(56, 0, 10, 0, 7); ctx.fill();
+  for (const [dx, dy] of [[-34, -34], [34, -34], [-34, 34], [34, 34]]) { ctx.fillStyle = "#4a3220"; ctx.beginPath(); ctx.arc(dx, dy, 13, 0, 7); ctx.fill(); ctx.strokeStyle = "#c9ab77"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(dx, dy, 7, 0, 7); ctx.stroke(); }
   ctx.restore();
-  // day / night tint + vignette
-  const dl = dayLight();
-  if (dl < 0.98) { ctx.fillStyle = 'rgba(18,24,64,' + ((1 - dl) * 0.52) + ')'; ctx.fillRect(0, 0, W, H); }
-  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
-  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(10,20,14,0.34)');
+  if (!S.driving && dist(P, cart) < 130) label(cart.x, cart.y - 78, "E — drive ember-cart", "#ffd166");
+}
+function drawSlime(s) {
+  if (s.dead) return;
+  const sq = 1 + Math.sin(S.t * 6 + s.ph) * .14;
+  shadow(s.x, s.y + 6, 30);
+  ctx.save(); ctx.translate(s.x, s.y); ctx.scale(sq, 2 - sq > 1.2 ? 1 / sq : 1);
+  const g = ctx.createRadialGradient(-10, -26, 6, 0, -14, 40); g.addColorStop(0, "#ffffff"); g.addColorStop(.25, s.hue); g.addColorStop(1, s.hue);
+  ctx.globalAlpha = .92; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, -14, 30, Math.PI, 0); ctx.quadraticCurveTo(30, 8, 0, 8); ctx.quadraticCurveTo(-30, 8, -30, -14); ctx.fill(); ctx.globalAlpha = 1;
+  ctx.fillStyle = "#17301f"; ctx.beginPath(); ctx.arc(-10, -20, 4, 0, 7); ctx.arc(10, -20, 4, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#17301f"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -10, 8, .2, Math.PI - .2); ctx.stroke();
+  ctx.restore();
+  if (s.hp < 3) { ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(s.x - 24, s.y - 62, 48, 7); ctx.fillStyle = "#58d68d"; ctx.fillRect(s.x - 24, s.y - 62, 48 * s.hp / 3, 7); }
+}
+function darkness() { const t = S.time; return clamp(Math.max(0, .32 - Math.min(t, 1 - t)) / .32, 0, 1) * .78; }
+
+/* ---------------- gameplay ---------------- */
+function gainXp(n) { S.xp += n; if (S.xp >= S.level * 60) { S.xp = 0; S.level++; P.maxHp += 2; P.hp = P.maxHp; floater(P.x, P.y - 130, "LEVEL UP! Lv " + S.level, "#ffd166"); burst(P.x, P.y - 50, "#ffd166", 36, 220); sfx.quest(); } }
+function advanceQuest() { S.quest++; sfx.quest(); say("Quest complete! " + (QUESTS[S.quest] ? QUESTS[S.quest].text : "")); gainXp(40); }
+function attack() {
+  if (P.atkCd > 0 || S.driving) return; P.atk = .22; P.atkCd = .38; tone(500, .1, "triangle", .05, 180);
+  for (const s of slimes) if (!s.dead && dist(P, s) < 105) {
+    s.hp--; s.vx = (s.x - P.x) * 4; s.vy = (s.y - P.y) * 4; burst(s.x, s.y - 24, s.hue, 14, 200); sfx.hit(); S.shake = 5;
+    if (s.hp <= 0) { s.dead = true; S.slimesBeat++; S.coins += 15; floater(s.x, s.y - 70, "+15 coins", "#ffd166"); burst(s.x, s.y - 20, "#ffd166", 30, 260); gainXp(25); if (S.quest === 2 && S.slimesBeat >= 3) advanceQuest(); }
+    else floater(s.x, s.y - 66, "Hit!", "#fff");
+  }
+}
+function interact() {
+  if (S.driving) { S.driving = false; P.x = cart.x + 70; P.y = cart.y + 30; say("Parked the ember-cart."); return; }
+  if (dist(P, cart) < 120) { S.driving = true; say("Driving! WASD to steer, E to hop out."); return; }
+  for (const n of npcs) if (dist(P, n) < 110) {
+    S.dialog = { name: n.name, line: n.line }; sfx.talk();
+    if (S.quest === 0 && n.name === "Elder Mira") advanceQuest();
+    return;
+  }
+  for (const l of lanterns) if (!l.lit && dist(P, l) < 110) {
+    l.lit = true; S.lanternsLit++; burst(l.x, l.y - 70, "#ffb347", 34, 200); floater(l.x, l.y - 130, l.name + " lantern lit!", "#ffd166"); sfx.quest(); gainXp(20);
+    if (S.quest === 4 && S.lanternsLit >= 4) advanceQuest();
+    return;
+  }
+  if (dist(P, LANDMARKS[6]) < 260 && S.quest === 5) win();
+}
+function win() {
+  S.won = true; S.quest = 6; S.time = .82; sfx.quest();
+  say("The beacon blazes — the Lantern Festival begins!");
+  for (let i = 0; i < 8; i++) setTimeout(() => burst(P.x + rr(-420, 420), P.y - rr(260, 480), pick(["#ffd166", "#ff8fab", "#6fd3ff", "#7ee08a", "#c9b8ff"]), 60, 340), i * 320);
+}
+function update(dt) {
+  S.t += dt;
+  if (S.mode !== "play") { updateAmbient(dt); return; }
+  music(dt);
+  S.time += dt / 240; if (S.time > 1) { S.time -= 1; S.day++; }
+  S.weatherT -= dt; if (S.weatherT <= 0) { S.weatherT = rr(35, 70); S.weather = Math.random() < .3 ? "rain" : "clear"; if (S.weather === "rain") say("Rain sweeps the vale..."); }
+  if (S.msgT > 0) S.msgT -= dt;
+  P.atkCd = Math.max(0, P.atkCd - dt); P.atk = Math.max(0, P.atk - dt); P.hurt = Math.max(0, P.hurt - dt);
+  S.shake = Math.max(0, S.shake - dt * 26);
+  const L = keys.a || keys.arrowleft, R = keys.d || keys.arrowright, U = keys.w || keys.arrowup, D = keys.s || keys.arrowdown;
+  if (S.driving) {
+    if (L) cart.angle -= 2.4 * dt; if (R) cart.angle += 2.4 * dt;
+    cart.speed = lerp(cart.speed, U ? 560 : D ? -200 : 0, dt * 2.2);
+    cart.x = clamp(cart.x + Math.cos(cart.angle) * cart.speed * dt, 70, WORLD.w - 70);
+    cart.y = clamp(cart.y + Math.sin(cart.angle) * cart.speed * dt, 70, WORLD.h - 70);
+    P.x = cart.x; P.y = cart.y;
+    if (Math.abs(cart.speed) > 120 && Math.random() < .8) particles.push({ x: cart.x - Math.cos(cart.angle) * 56, y: cart.y - Math.sin(cart.angle) * 56, vx: rr(-30, 30), vy: rr(-50, -10), t: 0, life: .6, color: "#ffb347", s: rr(3, 7) });
+    if (S.quest === 3 && dist(cart, LANDMARKS[1]) < 300) advanceQuest();
+  } else {
+    const run = keys.shift ? 1.65 : 1, spd = 265 * run;
+    let mx = (R ? 1 : 0) - (L ? 1 : 0), my = (D ? 1 : 0) - (U ? 1 : 0);
+    const m = Math.hypot(mx, my) || 1;
+    P.vx = lerp(P.vx, mx / m * spd * (mx || my ? 1 : 0), dt * 10);
+    P.vy = lerp(P.vy, my / m * spd * (mx || my ? 1 : 0), dt * 10);
+    P.x = clamp(P.x + P.vx * dt, 50, WORLD.w - 50); P.y = clamp(P.y + P.vy * dt, 50, WORLD.h - 50);
+    if (mx) P.dir = mx > 0 ? 1 : -1;
+    if (Math.hypot(P.vx, P.vy) > 30) P.walk += dt * (keys.shift ? 13 : 9);
+  }
+  S.cam.x = lerp(S.cam.x, P.x, dt * 4); S.cam.y = lerp(S.cam.y, P.y, dt * 4);
+  // discoveries
+  for (const l of LANDMARKS) if (!S.discovered.has(l.id) && dist(P, l) < 340) { S.discovered.add(l.id); floater(P.x, P.y - 140, "Discovered: " + l.name, l.color); gainXp(15); sfx.pickup(); }
+  // crystals
+  for (const c of crystals) if (!c.got && dist(P, c) < 62) { c.got = true; S.crystalsGot++; S.coins += 10; burst(c.x, c.y - 30, "#6fd3ff", 26, 220); floater(c.x, c.y - 80, "Glow crystal " + S.crystalsGot + "/5", "#6fd3ff"); sfx.pickup(); gainXp(12); if (S.quest === 1 && S.crystalsGot >= 5) advanceQuest(); }
+  // slimes AI + damage
+  for (const s of slimes) {
+    if (s.dead) continue;
+    const d = dist(P, s);
+    if (d < 380 && !S.driving) { s.vx += (P.x - s.x) / d * 260 * dt; s.vy += (P.y - s.y) / d * 260 * dt; }
+    s.vx *= .92; s.vy *= .92; s.x += s.vx * dt; s.y += s.vy * dt;
+    if (d < 56 && P.hurt <= 0 && !S.driving) { P.hp--; P.hurt = 1; S.shake = 8; sfx.hurt(); floater(P.x, P.y - 120, "-1 HP", "#ff6b6b"); if (P.hp <= 0) { P.hp = P.maxHp; P.x = 1500; P.y = 2480; say("You wake in Ember Village, patched up by Ana."); } }
+  }
+  // npc wander + sheep
+  for (const n of npcs) { n.x = n.home[0] + Math.sin(S.t * .25 + n.home[0]) * 46; n.y = n.home[1] + Math.cos(S.t * .2 + n.home[1]) * 26; }
+  for (const sh of sheep) { sh.t -= dt; if (sh.t <= 0) { sh.t = rr(1.5, 4); sh.vx = rr(-34, 34); sh.vy = rr(-22, 22); } sh.x += sh.vx * dt; sh.y += sh.vy * dt; }
+  if (S.quest === 5 && dist(P, LANDMARKS[6]) < 200) say("Press E to light the beacon!");
+  updateAmbient(dt);
+}
+function updateAmbient(dt) {
+  for (const p of particles) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; if (!p.smoke) p.vy += 260 * dt; }
+  for (let i = particles.length - 1; i >= 0; i--) if (particles[i].t > particles[i].life) particles.splice(i, 1);
+  for (const f of floaters) { f.t += dt; f.y -= 42 * dt; }
+  for (let i = floaters.length - 1; i >= 0; i--) if (floaters[i].t > 2.2) floaters.splice(i, 1);
+  for (const c of clouds) { c.x += c.v * dt; if (c.x - c.s > WORLD.w) c.x = -c.s; }
+}
+
+/* ---------------- render ---------------- */
+function render() {
+  const cx = camX(), cy = camY();
+  ctx.drawImage(terrain, cx / 2, cy / 2, W / 2, H / 2, 0, 0, W, H);
+  ctx.save(); ctx.translate(-cx, -cy);
+  // lake sparkle + bridge
+  ctx.fillStyle = "rgba(255,255,255,.35)";
+  for (let i = 0; i < 26; i++) { const a = i * 2.4 + S.t * .6, lx = lake.x + Math.cos(a) * lake.rx * .72, ly = lake.y + Math.sin(a) * lake.ry * .7; ctx.fillRect(lx, ly + Math.sin(S.t * 3 + i) * 3, 26, 3); }
+  ctx.fillStyle = "#8a5a33"; ctx.save(); ctx.translate(2980, 1620); ctx.rotate(-.5); ctx.fillRect(-130, -22, 260, 44); ctx.fillStyle = "#a9713f"; for (let i = -120; i < 130; i += 30) ctx.fillRect(i, -22, 8, 44); ctx.restore();
+  // flowers + grass (visible only)
+  for (const f of flowers) if (f.x > cx - 30 && f.x < cx + W + 30 && f.y > cy - 30 && f.y < cy + H + 30) { ctx.fillStyle = f.c; ctx.beginPath(); ctx.arc(f.x + Math.sin(S.t * 2 + f.ph) * 2, f.y, 4, 0, 7); ctx.fill(); }
+  ctx.strokeStyle = "rgba(30,90,40,.55)"; ctx.lineWidth = 2;
+  for (const gt of grassTufts) if (gt.x > cx - 20 && gt.x < cx + W + 20 && gt.y > cy - 20 && gt.y < cy + H + 20) { const sw = Math.sin(S.t * 2.4 + gt.ph) * 3; ctx.beginPath(); ctx.moveTo(gt.x, gt.y); ctx.lineTo(gt.x + sw, gt.y - 13); ctx.moveTo(gt.x + 5, gt.y); ctx.lineTo(gt.x + 5 - sw, gt.y - 10); ctx.stroke(); }
+  // crystals + lanterns
+  for (const c of crystals) if (!c.got) { const bob = Math.sin(S.t * 2.4 + c.ph) * 8; glow(c.x, c.y - 34 + bob, 74, "rgba(111,211,255,.9)", .55); ctx.fillStyle = "#6fd3ff"; ctx.beginPath(); ctx.moveTo(c.x, c.y - 72 + bob); ctx.lineTo(c.x + 17, c.y - 34 + bob); ctx.lineTo(c.x, c.y - 4 + bob); ctx.lineTo(c.x - 17, c.y - 34 + bob); ctx.fill(); ctx.fillStyle = "rgba(255,255,255,.8)"; ctx.beginPath(); ctx.moveTo(c.x, c.y - 72 + bob); ctx.lineTo(c.x + 8, c.y - 34 + bob); ctx.lineTo(c.x, c.y - 16 + bob); ctx.fill(); }
+  for (const l of lanterns) { ctx.fillStyle = "#6b4a2f"; ctx.fillRect(l.x - 4, l.y - 86, 8, 86); if (l.lit) glow(l.x, l.y - 104, 130, "rgba(255,170,60,.95)", .75); ctx.fillStyle = l.lit ? "#ffd166" : "#8a7a5f"; ctx.beginPath(); ctx.ellipse(l.x, l.y - 104, 19, 25, 0, 0, 7); ctx.fill(); ctx.strokeStyle = "#7a3b2e"; ctx.lineWidth = 3; ctx.stroke(); if (!l.lit && dist(P, l) < 150) label(l.x, l.y - 150, "E — light lantern", "#ffd166"); }
+  // y-sorted world
+  const ents = [];
+  for (const t of trees) ents.push({ y: t.y, f: () => drawTree(t, false) });
+  for (const t of pines) ents.push({ y: t.y, f: () => drawTree(t, true) });
+  for (const h of houses) ents.push({ y: h.y, f: () => drawHouse(h) });
+  for (const r of rocks) ents.push({ y: r.y, f: () => { shadow(r.x, r.y, 26 * r.s); ctx.fillStyle = "#8d99ae"; ctx.beginPath(); ctx.moveTo(r.x - 28 * r.s, r.y); ctx.lineTo(r.x - 12 * r.s, r.y - 30 * r.s); ctx.lineTo(r.x + 14 * r.s, r.y - 36 * r.s); ctx.lineTo(r.x + 30 * r.s, r.y); ctx.fill(); ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.beginPath(); ctx.moveTo(r.x - 12 * r.s, r.y - 30 * r.s); ctx.lineTo(r.x + 14 * r.s, r.y - 36 * r.s); ctx.lineTo(r.x + 4 * r.s, r.y); ctx.fill(); } });
+  ents.push({ y: 1200, f: () => drawWindmill(900, 1200) });
+  ents.push({ y: 950, f: () => drawCastle(4200, 950) });
+  ents.push({ y: 3000, f: () => drawRuins(3600, 3000) });
+  ents.push({ y: 760, f: () => drawPeak(2600, 560) });
+  for (const n of npcs) ents.push({ y: n.y, f: () => drawPerson(n.x, n.y, n.color, Math.sin(S.t * .5 + n.home[0]) > 0 ? 1 : -1, S.t * 3 + n.home[0], n.name, false) });
+  for (const sh of sheep) ents.push({ y: sh.y, f: () => { shadow(sh.x, sh.y + 4, 24); ctx.fillStyle = "#fff"; for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc(sh.x - 16 + i * 9, sh.y - 20 + Math.sin(S.t * 3 + sh.ph + i) * 2, 13, 0, 7); ctx.fill(); } ctx.fillStyle = "#4a4a4a"; ctx.beginPath(); ctx.arc(sh.x + 26, sh.y - 22, 9, 0, 7); ctx.fill(); ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(sh.x + 24, sh.y - 30, 6, 0, 7); ctx.fill(); } });
+  for (const s of slimes) ents.push({ y: s.y, f: () => drawSlime(s) });
+  ents.push({ y: cart.y + (S.driving ? 1 : 0), f: drawCart });
+  if (!S.driving) ents.push({ y: P.y, f: drawPlayer });
+  else ents.push({ y: P.y + 2, f: () => drawPerson(P.x, P.y - 6, "#2471a3", 1, 0, null, true) });
+  ents.sort((a, b) => a.y - b.y);
+  for (const e of ents) if (e.y > cy - 460 && e.y < cy + H + 120) e.f();
+  // landmark nameplates
+  for (const l of LANDMARKS) if (dist(P, l) < 620 || S.mode === "title") label(l.x, l.y - (l.id === "peak" ? 470 : l.id === "castle" ? 440 : 300), l.icon + " " + l.name, l.color);
+  // waypoint + quest marker
+  if (S.waypoint) { ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(S.waypoint.x, S.waypoint.y, 16 + Math.sin(S.t * 5) * 4, 0, 7); ctx.stroke(); }
+  const qt = QUESTS[S.quest] && QUESTS[S.quest].target && QUESTS[S.quest].target();
+  if (qt && S.mode === "play") { const bob = Math.sin(S.t * 4) * 9; glow(qt.x, qt.y - 150 + bob, 60, "rgba(255,209,102,.95)", .8); ctx.fillStyle = "#ffd166"; ctx.font = "bold 44px Georgia,serif"; ctx.textAlign = "center"; ctx.fillText("!", qt.x, qt.y - 132 + bob); }
+  // particles + floaters
+  for (const p of particles) { ctx.globalAlpha = clamp(1 - p.t / p.life, 0, 1); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.smoke ? p.s + p.t * 9 : p.s, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  ctx.font = "bold 19px Georgia,serif"; ctx.textAlign = "center";
+  for (const f of floaters) { ctx.globalAlpha = clamp(2.2 - f.t, 0, 1); ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillText(f.text, f.x + 2, f.y + 2); ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y); }
+  ctx.globalAlpha = 1;
+  // cloud shadows
+  ctx.fillStyle = "rgba(20,40,60,.13)";
+  for (const c of clouds) { ctx.beginPath(); ctx.ellipse(c.x, c.y, c.s, c.s * .36, 0, 0, 7); ctx.fill(); }
+  ctx.restore();
+  // night + weather + vignette
+  const dk = darkness();
+  if (dk > 0) { ctx.fillStyle = `rgba(10,16,48,${dk})`; ctx.fillRect(0, 0, W, H); for (const f of fireflies) { const fx = f.x - cx + Math.sin(S.t + f.ph) * 30, fy = f.y - cy + Math.cos(S.t * 1.3 + f.ph) * 20; if (fx > 0 && fx < W && fy > 0 && fy < H) glow(fx, fy, 22, "rgba(255,240,150,1)", .5 + Math.sin(S.t * 3 + f.ph) * .4); } }
+  const dawn = clamp(1 - Math.abs(S.time - .28) * 9, 0, 1) + clamp(1 - Math.abs(S.time - .74) * 9, 0, 1);
+  if (dawn > 0) { ctx.fillStyle = `rgba(255,140,70,${dawn * .16})`; ctx.fillRect(0, 0, W, H); }
+  if (S.weather === "rain" && S.mode === "play") { ctx.strokeStyle = "rgba(170,210,255,.55)"; ctx.lineWidth = 2; ctx.beginPath(); for (let i = 0; i < 130; i++) { const rx = (i * 173 + S.t * 620) % W, ry = (i * 271 + S.t * 980) % H; ctx.moveTo(rx, ry); ctx.lineTo(rx - 7, ry + 22); } ctx.stroke(); ctx.fillStyle = "rgba(60,80,110,.16)"; ctx.fillRect(0, 0, W, H); }
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * .42, W / 2, H / 2, H * .95);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(8,18,14,.42)");
   ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
 }
 
-function drawHouse(hse) {
-  shadow(hse.x, hse.y + hse.h * 0.55, hse.w * 0.62, 15);
-  ctx.fillStyle = '#f3e4c8';
-  ctx.fillRect(hse.x - hse.w / 2, hse.y - hse.h / 2, hse.w, hse.h);
-  ctx.fillStyle = hse.roof;
-  ctx.beginPath();
-  ctx.moveTo(hse.x - hse.w / 2 - 12, hse.y - hse.h / 2 + 4);
-  ctx.lineTo(hse.x, hse.y - hse.h / 2 - 40);
-  ctx.lineTo(hse.x + hse.w / 2 + 12, hse.y - hse.h / 2 + 4);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = 'rgba(0,0,0,0.16)';
-  ctx.beginPath();
-  ctx.moveTo(hse.x, hse.y - hse.h / 2 - 40);
-  ctx.lineTo(hse.x + hse.w / 2 + 12, hse.y - hse.h / 2 + 4);
-  ctx.lineTo(hse.x, hse.y - hse.h / 2 + 4);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#7a5230';
-  ctx.fillRect(hse.x - 10, hse.y + hse.h / 2 - 34, 20, 34);
-  ctx.fillStyle = '#ffe9a8';
-  ctx.fillRect(hse.x - hse.w / 2 + 12, hse.y - 12, 16, 16);
-  ctx.fillRect(hse.x + hse.w / 2 - 28, hse.y - 12, 16, 16);
-  ctx.strokeStyle = '#8a6a44'; ctx.lineWidth = 2;
-  ctx.strokeRect(hse.x - hse.w / 2 + 12, hse.y - 12, 16, 16);
-  ctx.strokeRect(hse.x + hse.w / 2 - 28, hse.y - 12, 16, 16);
-}
-function drawWindmill() {
-  const p = place('mill');
-  shadow(p.x, p.y + 66, 74, 18);
-  ctx.fillStyle = '#e8dcc2';
-  ctx.beginPath(); ctx.moveTo(p.x - 46, p.y + 66); ctx.lineTo(p.x - 26, p.y - 96);
-  ctx.lineTo(p.x + 26, p.y - 96); ctx.lineTo(p.x + 46, p.y + 66); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#b07a45';
-  ctx.beginPath(); ctx.moveTo(p.x - 38, p.y - 92); ctx.lineTo(p.x, p.y - 142); ctx.lineTo(p.x + 38, p.y - 92); ctx.closePath(); ctx.fill();
-  ctx.save(); ctx.translate(p.x, p.y - 92); ctx.rotate(S.time * 0.55);
-  for (let i = 0; i < 4; i++) {
-    ctx.rotate(Math.PI / 2);
-    ctx.fillStyle = '#f7efda';
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(15, -104); ctx.lineTo(38, -104); ctx.lineTo(12, 0); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#a8875e'; ctx.lineWidth = 2; ctx.stroke();
-  }
+/* ---------------- HUD / screens ---------------- */
+function panel(x, y, w, h, a) { ctx.fillStyle = `rgba(14,26,22,${a || .78})`; ctx.beginPath(); ctx.roundRect(x, y, w, h, 14); ctx.fill(); ctx.strokeStyle = "rgba(255,209,102,.55)"; ctx.lineWidth = 2; ctx.stroke(); }
+function hud() {
+  if (S.mode === "title") return;
+  panel(16, 14, 330, 92);
+  ctx.textAlign = "left"; ctx.fillStyle = "#ffd166"; ctx.font = "bold 19px Georgia,serif";
+  ctx.fillText("♥".repeat(Math.ceil(P.hp / 2)) + "♡".repeat(Math.ceil((P.maxHp - P.hp) / 2)), 32, 44);
+  ctx.fillStyle = "#fff"; ctx.font = "16px Georgia,serif";
+  ctx.fillText(`Lv ${S.level}   ◆ ${S.crystalsGot} crystals   ● ${S.coins} coins`, 32, 70);
+  ctx.fillStyle = "rgba(255,255,255,.22)"; ctx.fillRect(32, 80, 290, 9);
+  ctx.fillStyle = "#7ee08a"; ctx.fillRect(32, 80, 290 * S.xp / (S.level * 60), 9);
+  // quest tracker
+  panel(16, 118, 372, 64);
+  ctx.fillStyle = "#ffd166"; ctx.font = "bold 15px Georgia,serif"; ctx.fillText("QUEST " + Math.min(S.quest + 1, 6) + " / 6", 32, 142);
+  ctx.fillStyle = "#fff"; ctx.font = "17px Georgia,serif"; ctx.fillText(QUESTS[S.quest].text, 32, 166);
+  // clock + weather
+  panel(W - 212, 14, 196, 58);
+  const hh = Math.floor(S.time * 24), mm = Math.floor((S.time * 24 % 1) * 60);
+  ctx.fillStyle = "#fff"; ctx.font = "bold 18px Georgia,serif"; ctx.textAlign = "center";
+  ctx.fillText(`${S.time > .28 && S.time < .74 ? "☀" : "☾"} Day ${S.day}  ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`, W - 114, 40);
+  ctx.font = "14px Georgia,serif"; ctx.fillStyle = "#bfe8ff"; ctx.fillText(S.weather === "rain" ? "🌧 rain over the vale" : "clear skies", W - 114, 62);
+  // minimap
+  const mx = W - 212, my = 84, mw = 196, mh = 147;
+  panel(mx - 6, my - 6, mw + 12, mh + 12, .85);
+  ctx.save(); ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 8); ctx.clip();
+  ctx.fillStyle = "#3f7d4e"; ctx.fillRect(mx, my, mw, mh);
+  ctx.fillStyle = "#57a8cf"; ctx.beginPath(); ctx.ellipse(mx + lake.x / WORLD.w * mw, my + lake.y / WORLD.h * mh, lake.rx / WORLD.w * mw, lake.ry / WORLD.h * mh, 0, 0, 7); ctx.fill();
+  ctx.strokeStyle = "rgba(222,196,147,.8)"; ctx.lineWidth = 2;
+  for (const road of roads) { ctx.beginPath(); road.forEach(([x, y], i) => i ? ctx.lineTo(mx + x / WORLD.w * mw, my + y / WORLD.h * mh) : ctx.moveTo(mx + x / WORLD.w * mw, my + y / WORLD.h * mh)); ctx.stroke(); }
+  ctx.font = "13px Georgia,serif"; ctx.textAlign = "center";
+  for (const l of LANDMARKS) { ctx.fillStyle = l.color; ctx.fillText(l.icon, mx + l.x / WORLD.w * mw, my + l.y / WORLD.h * mh + 4); }
+  const qt = QUESTS[S.quest] && QUESTS[S.quest].target && QUESTS[S.quest].target();
+  if (qt) { ctx.fillStyle = "#ffd166"; ctx.font = "bold 17px Georgia,serif"; ctx.fillText("!", mx + qt.x / WORLD.w * mw, my + qt.y / WORLD.h * mh + 5); }
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(mx + P.x / WORLD.w * mw, my + P.y / WORLD.h * mh, 5, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#2471a3"; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.restore();
-  ctx.fillStyle = '#7a5230'; ctx.beginPath(); ctx.arc(p.x, p.y - 92, 10, 0, 6.29); ctx.fill();
-  ctx.fillRect(p.x - 12, p.y + 26, 24, 40);
+  // controls hint
+  ctx.textAlign = "center"; ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = "14px Georgia,serif";
+  ctx.fillText("WASD move · Shift run · SPACE sword · E talk / drive / light · M map · click waypoint", W / 2, H - 14);
+  if (S.msgT > 0) { panel(W / 2 - 340, H - 92, 680, 46); ctx.fillStyle = "#ffe9a8"; ctx.font = "18px Georgia,serif"; ctx.fillText(S.msg, W / 2, H - 63); }
+  if (S.dialog) { panel(190, H - 196, 900, 92, .92); ctx.textAlign = "left"; ctx.fillStyle = "#ffd166"; ctx.font = "bold 19px Georgia,serif"; ctx.fillText(S.dialog.name, 226, H - 160); ctx.fillStyle = "#fff"; ctx.font = "19px Georgia,serif"; ctx.fillText("“" + S.dialog.line + "”", 226, H - 128); }
+  if (S.showMap) bigMap();
+  if (S.mode === "pause") { ctx.fillStyle = "rgba(8,16,14,.6)"; ctx.fillRect(0, 0, W, H); ctx.fillStyle = "#ffd166"; ctx.font = "bold 54px Georgia,serif"; ctx.textAlign = "center"; ctx.fillText("Paused", W / 2, H / 2); ctx.fillStyle = "#fff"; ctx.font = "20px Georgia,serif"; ctx.fillText("Press P to keep exploring", W / 2, H / 2 + 44); }
+  if (S.won) { panel(W / 2 - 330, 96, 660, 104, .9); ctx.textAlign = "center"; ctx.fillStyle = "#ffd166"; ctx.font = "bold 34px Georgia,serif"; ctx.fillText("🏮 The Lantern Festival Begins! 🏮", W / 2, 142); ctx.fillStyle = "#fff"; ctx.font = "18px Georgia,serif"; ctx.fillText(`Vale lit on Day ${S.day} · ${S.discovered.size}/8 landmarks · ${S.crystalsGot} crystals · Lv ${S.level}`, W / 2, 176); }
 }
-function drawLighthouse() {
-  const p = place('light');
-  shadow(p.x, p.y + 76, 66, 17);
-  for (let i = 0; i < 5; i++) {
-    ctx.fillStyle = i % 2 ? '#f4efe4' : '#d65b5b';
-    const w0 = 54 - i * 5, y0 = p.y + 76 - i * 42;
-    ctx.beginPath();
-    ctx.moveTo(p.x - w0, y0); ctx.lineTo(p.x - w0 + 5, y0 - 42);
-    ctx.lineTo(p.x + w0 - 5, y0 - 42); ctx.lineTo(p.x + w0, y0);
-    ctx.closePath(); ctx.fill();
-  }
-  ctx.fillStyle = '#33404d'; ctx.fillRect(p.x - 30, p.y - 162, 60, 34);
-  const beam = S.time * 0.7;
-  const bg = ctx.createRadialGradient(p.x, p.y - 145, 4, p.x, p.y - 145, 90);
-  bg.addColorStop(0, 'rgba(255,225,150,0.95)'); bg.addColorStop(1, 'rgba(255,225,150,0)');
-  ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(p.x, p.y - 145, 90, 0, 6.29); ctx.fill();
-  ctx.save(); ctx.translate(p.x, p.y - 145); ctx.rotate(beam);
-  ctx.fillStyle = 'rgba(255,232,170,0.20)';
-  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(560, -66); ctx.lineTo(560, 66); ctx.closePath(); ctx.fill();
+function bigMap() {
+  panel(190, 60, 900, 600, .94);
+  ctx.fillStyle = "#ffd166"; ctx.font = "bold 30px Georgia,serif"; ctx.textAlign = "center"; ctx.fillText("Map of Embervale", W / 2, 108);
+  const mx = 250, my = 130, mw = 780, mh = 480;
+  ctx.save(); ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 12); ctx.clip();
+  ctx.drawImage(terrain, 0, 0, WORLD.w / 2, WORLD.h / 2, mx, my, mw, mh);
+  ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 3;
+  for (const road of roads) { ctx.beginPath(); road.forEach(([x, y], i) => i ? ctx.lineTo(mx + x / WORLD.w * mw, my + y / WORLD.h * mh) : ctx.moveTo(mx + x / WORLD.w * mw, my + y / WORLD.h * mh)); ctx.stroke(); }
+  ctx.font = "bold 16px Georgia,serif"; ctx.textAlign = "center";
+  for (const l of LANDMARKS) { const x = mx + l.x / WORLD.w * mw, y = my + l.y / WORLD.h * mh; ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillText(l.icon + " " + l.name, x + 1, y + 1); ctx.fillStyle = S.discovered.has(l.id) ? l.color : "#cfd8dc"; ctx.fillText(l.icon + " " + l.name, x, y); }
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(mx + P.x / WORLD.w * mw, my + P.y / WORLD.h * mh, 8, 0, 7); ctx.fill(); ctx.strokeStyle = "#e74c3c"; ctx.lineWidth = 3; ctx.stroke();
   ctx.restore();
-  ctx.fillStyle = '#ffe9a8'; ctx.beginPath(); ctx.arc(p.x, p.y - 145, 15, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#33404d';
-  ctx.beginPath(); ctx.moveTo(p.x - 38, p.y - 160); ctx.lineTo(p.x, p.y - 198); ctx.lineTo(p.x + 38, p.y - 160); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.font = "16px Georgia,serif"; ctx.fillText("Press M to close · golden ! is your quest", W / 2, 640);
 }
-function drawTownHall() {
-  const p = place('town');
-  shadow(p.x, p.y + 60, 110, 20);
-  ctx.fillStyle = '#f6ead2'; ctx.fillRect(p.x - 92, p.y - 58, 184, 118);
-  ctx.fillStyle = '#c65b4e';
-  ctx.beginPath(); ctx.moveTo(p.x - 108, p.y - 52); ctx.lineTo(p.x, p.y - 128); ctx.lineTo(p.x + 108, p.y - 52); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#8a6a44'; ctx.fillRect(p.x - 15, p.y - 168, 30, 52);
-  ctx.fillStyle = '#fff6e0'; ctx.beginPath(); ctx.arc(p.x, p.y - 146, 15, 0, 6.29); ctx.fill();
-  ctx.strokeStyle = '#5a4632'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(p.x, p.y - 146); ctx.lineTo(p.x, p.y - 157);
-  ctx.moveTo(p.x, p.y - 146); ctx.lineTo(p.x + 9, p.y - 142); ctx.stroke();
-  ctx.fillStyle = '#7a5230'; ctx.fillRect(p.x - 18, p.y + 12, 36, 48);
-  ctx.fillStyle = '#ffe9a8';
-  for (const dx of [-66, -40, 40, 66]) ctx.fillRect(p.x + dx - 10, p.y - 26, 20, 26);
-  // festival bunting
-  for (let i = 0; i < 12; i++) {
-    const bx = p.x - 150 + i * 27, by = p.y - 108 + Math.sin(i / 11 * Math.PI) * 20;
-    ctx.fillStyle = ['#ff8a7a', '#ffd76a', '#7fd4ff', '#9fe870'][i % 4];
-    ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + 20, by); ctx.lineTo(bx + 10, by + 22); ctx.closePath(); ctx.fill();
-  }
-}
-function drawTree(t) {
-  shadow(t.x, t.y + 8 * t.s, 26 * t.s, 9 * t.s);
-  ctx.fillStyle = '#6e4f30';
-  ctx.fillRect(t.x - 4 * t.s, t.y - 20 * t.s, 8 * t.s, 26 * t.s);
-  if (t.pine) {
-    ctx.fillStyle = 'hsl(' + (138 + t.hue) + ',42%,30%)';
-    for (let i = 0; i < 3; i++) {
-      const wdt = (46 - i * 11) * t.s, y0 = t.y - (18 + i * 26) * t.s;
-      ctx.beginPath(); ctx.moveTo(t.x - wdt / 2, y0); ctx.lineTo(t.x, y0 - 44 * t.s); ctx.lineTo(t.x + wdt / 2, y0); ctx.closePath(); ctx.fill();
-    }
-  } else {
-    const cols = ['hsl(' + (104 + t.hue) + ',48%,34%)', 'hsl(' + (96 + t.hue) + ',52%,42%)', 'hsl(' + (88 + t.hue) + ',56%,50%)'];
-    const blobs = [[0, -52, 34], [-24, -36, 25], [24, -36, 25], [0, -30, 28]];
-    blobs.forEach(([dx, dy, r], i) => {
-      ctx.fillStyle = cols[i % 3];
-      ctx.beginPath(); ctx.arc(t.x + dx * t.s, t.y + dy * t.s, r * t.s, 0, 6.29); ctx.fill();
-    });
-    ctx.fillStyle = 'rgba(255,255,220,0.20)';
-    ctx.beginPath(); ctx.arc(t.x - 12 * t.s, t.y - 60 * t.s, 15 * t.s, 0, 6.29); ctx.fill();
-  }
-}
-function drawSheep(s) {
-  shadow(s.x, s.y + 10, 20, 7);
-  const bob = Math.sin(S.time * 5 + s.x) * 1.6;
-  ctx.fillStyle = '#f6f2e8';
-  ctx.beginPath(); ctx.ellipse(s.x, s.y + bob, 21, 15, 0, 0, 6.29); ctx.fill();
-  for (let i = 0; i < 5; i++) {
-    ctx.beginPath(); ctx.arc(s.x - 14 + i * 7, s.y - 9 + bob, 8, 0, 6.29); ctx.fill();
-  }
-  const hx = s.x + Math.cos(s.a) * 22, hy = s.y + Math.sin(s.a) * 10 + bob;
-  ctx.fillStyle = '#4a423c'; ctx.beginPath(); ctx.ellipse(hx, hy, 8, 7, 0, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(hx + 3, hy - 2, 2, 0, 6.29); ctx.fill();
-}
-function drawPerson(x, y, color, angle, walkPhase, name, isPlayer) {
-  shadow(x, y + 17, 17, 6);
-  const bob = Math.abs(Math.sin(walkPhase)) * 3;
-  const swing = Math.sin(walkPhase) * 9;
-  ctx.strokeStyle = '#3d4a57'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(x, y + 2 - bob); ctx.lineTo(x - 6 + swing * 0.5, y + 17); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(x, y + 2 - bob); ctx.lineTo(x + 6 - swing * 0.5, y + 17); ctx.stroke();
-  // cloak / tunic
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(x - 13, y + 8 - bob); ctx.quadraticCurveTo(x - 15, y - 20 - bob, x, y - 24 - bob);
-  ctx.quadraticCurveTo(x + 15, y - 20 - bob, x + 13, y + 8 - bob);
-  ctx.quadraticCurveTo(x, y + 14 - bob, x - 13, y + 8 - bob);
-  ctx.fill();
-  ctx.strokeStyle = color; ctx.lineWidth = 6;
-  ctx.beginPath(); ctx.moveTo(x - 11, y - 14 - bob); ctx.lineTo(x - 17, y + 2 - bob + swing * 0.4); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(x + 11, y - 14 - bob); ctx.lineTo(x + 17, y + 2 - bob - swing * 0.4); ctx.stroke();
-  // head + hood/hat
-  ctx.fillStyle = '#f2c79b'; ctx.beginPath(); ctx.arc(x, y - 32 - bob, 11, 0, 6.29); ctx.fill();
-  ctx.fillStyle = isPlayer ? '#e2724f' : color;
-  ctx.beginPath(); ctx.arc(x, y - 36 - bob, 12, Math.PI, 0); ctx.fill();
-  ctx.fillRect(x - 14, y - 38 - bob, 28, 5);
-  const ex = Math.cos(angle) * 4, ey = Math.sin(angle) * 2;
-  ctx.fillStyle = '#33302c';
-  ctx.beginPath(); ctx.arc(x - 4 + ex, y - 31 - bob + ey, 1.8, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.arc(x + 4 + ex, y - 31 - bob + ey, 1.8, 0, 6.29); ctx.fill();
-  if (isPlayer) {
-    ctx.fillStyle = '#ffb454';
-    ctx.beginPath(); ctx.arc(x + 15, y - 6 - bob, 5, 0, 6.29); ctx.fill(); // lantern
-    const glow = ctx.createRadialGradient(x + 15, y - 6 - bob, 2, x + 15, y - 6 - bob, 42);
-    glow.addColorStop(0, 'rgba(255,190,90,0.55)'); glow.addColorStop(1, 'rgba(255,190,90,0)');
-    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x + 15, y - 6 - bob, 42, 0, 6.29); ctx.fill();
-  }
-  if (name && !isPlayer) {
-    ctx.font = '600 14px system-ui, sans-serif';
-    const wdt = ctx.measureText(name).width + 16;
-    ctx.fillStyle = 'rgba(24,38,28,0.66)';
-    roundRect(x - wdt / 2, y - 74 - bob, wdt, 22, 11); ctx.fill();
-    text(name, x, y - 63 - bob, 14, '#fff6e0', 'center', 600);
-  }
-}
-function drawCart() {
-  ctx.save(); ctx.translate(cart.x, cart.y); ctx.rotate(cart.a);
-  shadow(0, 16, 46, 14);
-  ctx.fillStyle = '#8a5a34'; roundRect(-42, -24, 84, 48, 10); ctx.fill();
-  ctx.fillStyle = '#a87444'; roundRect(-36, -18, 72, 36, 8); ctx.fill();
-  ctx.fillStyle = '#6e4f30';
-  for (const [wx, wy] of [[-26, -27], [26, -27], [-26, 27], [26, 27]]) {
-    ctx.beginPath(); ctx.arc(wx, wy, 11, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#c9a86a'; ctx.beginPath(); ctx.arc(wx, wy, 4.5, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#6e4f30';
-  }
-  // ember engine glow at the back, grain sacks
-  const glow = ctx.createRadialGradient(-40, 0, 2, -40, 0, 40);
-  glow.addColorStop(0, 'rgba(255,160,60,0.95)'); glow.addColorStop(1, 'rgba(255,160,60,0)');
-  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(-40, 0, 40, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#e8cf9a';
-  ctx.beginPath(); ctx.ellipse(22, -9, 15, 11, 0.3, 0, 6.29); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(22, 10, 15, 11, -0.3, 0, 6.29); ctx.fill();
-  ctx.restore();
-  if (player.inCart) drawPerson(cart.x - Math.cos(cart.a) * 4, cart.y - Math.sin(cart.a) * 4 - 8, player.color, cart.a, 0, '', true);
-  else if (dist(player, cart) < 150) {
-    ctx.font = '600 15px system-ui, sans-serif';
-    const label = 'Ember-cart — press E to drive';
-    const wdt = ctx.measureText(label).width + 20;
-    ctx.fillStyle = 'rgba(24,38,28,0.75)';
-    roundRect(cart.x - wdt / 2, cart.y - 84, wdt, 26, 13); ctx.fill();
-    text(label, cart.x, cart.y - 71, 15, '#ffe9a8', 'center', 600);
-  }
-}
-
-function questTarget() {
-  const q = QUESTS[S.quest];
-  if (!q) return null;
-  if (q.kind === 'gather') {
-    let best = null, bd = 1e9;
-    for (const sh of shards) if (!sh.got) { const d = dist(player, sh); if (d < bd) { bd = d; best = sh; } }
-    return best;
-  }
-  return q.target();
-}
-function drawHUD() {
-  // quest panel
-  const q = QUESTS[S.quest];
-  ctx.fillStyle = 'rgba(20,34,26,0.78)';
-  roundRect(18, 18, 470, q ? 86 : 58, 14); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,200,110,0.55)'; ctx.lineWidth = 2;
-  roundRect(18, 18, 470, q ? 86 : 58, 14); ctx.stroke();
-  text('✦ EMBERVALE', 38, 44, 19, '#ffc878', 'left', 800);
-  if (q) {
-    text(q.text, 38, 74, 17, '#fff6e0', 'left', 600);
-    const tgt = questTarget();
-    if (tgt) text(Math.round(dist(player, tgt) / 10) + ' m', 462, 44, 17, '#9fe870', 'right', 700);
-  }
-  // status chips
-  const chips = [
-    '◆ Shards ' + S.shardCount + '/5',
-    '⌖ Places ' + S.discovered.size + '/' + PLACES.length,
-    (dayLight() > 0.55 ? '☀ Day' : '☾ Night'),
-    player.inCart ? '🛺 Driving' : '👣 On foot',
-  ];
-  let cx = 18;
-  ctx.font = '600 15px system-ui, sans-serif';
-  for (const c of chips) {
-    const wdt = ctx.measureText(c).width + 26;
-    ctx.fillStyle = 'rgba(20,34,26,0.72)';
-    roundRect(cx, 116, wdt, 32, 16); ctx.fill();
-    text(c, cx + wdt / 2, 133, 15, '#eaf6df', 'center', 600);
-    cx += wdt + 10;
-  }
-  // controls footer
-  ctx.fillStyle = 'rgba(20,34,26,0.62)';
-  roundRect(18, H - 46, 760, 32, 16); ctx.fill();
-  text('WASD / arrows move · Shift run · E talk / drive cart · Click set waypoint · M map', 38, H - 29, 15, '#dfeeda', 'left', 600);
-  // golden route arrow toward target
-  const tgt = questTarget();
-  if (tgt && S.mode === 'play' && dist(player, tgt) > 130) {
-    const a = Math.atan2(tgt.y - player.y, tgt.x - player.x);
-    const ax = W / 2 + Math.cos(a) * 118, ay = H / 2 + Math.sin(a) * 118;
-    ctx.save(); ctx.translate(ax, ay); ctx.rotate(a);
-    ctx.fillStyle = 'rgba(255,200,80,0.95)';
-    ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(-12, -11); ctx.lineTo(-5, 0); ctx.lineTo(-12, 11); ctx.closePath(); ctx.fill();
-    ctx.restore();
-  }
-  // interact prompt
-  if (S.mode === 'play' && !player.inCart) {
-    const n = nearestNpc();
-    if (n) prompt('Press E — talk to ' + n.name);
-    else if (dist(player, cart) < 95) prompt('Press E — drive the ember-cart');
-  }
-  if (S.toastT > 0) {
-    ctx.font = '700 20px system-ui, sans-serif';
-    const wdt = ctx.measureText(S.toast).width + 44;
-    ctx.globalAlpha = clamp(S.toastT, 0, 1);
-    ctx.fillStyle = 'rgba(24,38,28,0.86)';
-    roundRect(W / 2 - wdt / 2, 30, wdt, 42, 21); ctx.fill();
-    text(S.toast, W / 2, 52, 20, '#ffe9a8', 'center', 700);
-    ctx.globalAlpha = 1;
-  }
-  if (S.dialogT > 0) {
-    ctx.fillStyle = 'rgba(255,248,232,0.96)';
-    roundRect(W / 2 - 430, H - 138, 860, 74, 16); ctx.fill();
-    ctx.strokeStyle = '#c9a86a'; ctx.lineWidth = 3;
-    roundRect(W / 2 - 430, H - 138, 860, 74, 16); ctx.stroke();
-    wrapText(S.dialog, W / 2, H - 101, 800, 19, '#3d3428');
-  }
-  drawMinimap(S.mapOpen);
-}
-function prompt(label) {
-  ctx.font = '700 18px system-ui, sans-serif';
-  const wdt = ctx.measureText(label).width + 40;
-  ctx.fillStyle = 'rgba(24,38,28,0.88)';
-  roundRect(W / 2 - wdt / 2, H - 104, wdt, 40, 20); ctx.fill();
-  text(label, W / 2, H - 83, 18, '#ffe9a8', 'center', 700);
-}
-function wrapText(str, x, y, maxW, size, color) {
-  ctx.font = '600 ' + size + 'px system-ui, sans-serif';
-  const words = str.split(' '); const lines = []; let line = '';
-  for (const w of words) {
-    if (ctx.measureText(line + w).width > maxW) { lines.push(line); line = ''; }
-    line += w + ' ';
-  }
-  lines.push(line);
-  lines.forEach((l, i) => text(l.trim(), x, y + (i - (lines.length - 1) / 2) * (size + 5), size, color, 'center', 600));
-}
-function drawMinimap(big) {
-  const mw = big ? 760 : 216, mh = mw * WORLD.h / WORLD.w;
-  const mx = big ? W / 2 - mw / 2 : W - mw - 18, my = big ? H / 2 - mh / 2 : 18;
-  ctx.fillStyle = 'rgba(24,44,32,0.88)';
-  roundRect(mx - 8, my - 8, mw + 16, mh + 16, 16); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,200,110,0.6)'; ctx.lineWidth = 2;
-  roundRect(mx - 8, my - 8, mw + 16, mh + 16, 16); ctx.stroke();
-  const sx = mw / WORLD.w, sy = mh / WORLD.h;
-  ctx.save();
-  roundRect(mx, my, mw, mh, 10); ctx.clip();
-  ctx.fillStyle = '#6da653'; ctx.fillRect(mx, my, mw, mh);
-  ctx.strokeStyle = '#c9a86a'; ctx.lineWidth = big ? 5 : 2.5; ctx.lineCap = 'round';
-  for (const [a, b] of ROADS) {
-    const A = place(a), B = place(b);
-    ctx.beginPath(); ctx.moveTo(mx + A.x * sx, my + A.y * sy);
-    ctx.lineTo(mx + B.x * sx, my + B.y * sy); ctx.stroke();
-  }
-  ctx.strokeStyle = '#4fa8d8'; ctx.lineWidth = big ? 10 : 5;
-  ctx.beginPath();
-  RIVER.forEach(([x, y], i) => i ? ctx.lineTo(mx + x * sx, my + y * sy) : ctx.moveTo(mx + x * sx, my + y * sy));
-  ctx.stroke();
-  ctx.fillStyle = '#8fd8f2';
-  ctx.beginPath(); ctx.ellipse(mx + 3200 * sx, my + 1500 * sy, 470 * sx, 340 * sy, 0.25, 0, 6.29); ctx.fill();
-  for (const sh of shards) if (!sh.got) {
-    ctx.fillStyle = '#ffb454';
-    ctx.beginPath(); ctx.arc(mx + sh.x * sx, my + sh.y * sy, big ? 6 : 3.5, 0, 6.29); ctx.fill();
-  }
-  for (const p of PLACES) {
-    ctx.fillStyle = S.discovered.has(p.id) ? p.color : 'rgba(255,255,255,0.45)';
-    ctx.beginPath(); ctx.arc(mx + p.x * sx, my + p.y * sy, big ? 8 : 5, 0, 6.29); ctx.fill();
-    if (big) text(p.name, mx + p.x * sx, my + p.y * sy - 18, 17, '#fff6e0', 'center', 700);
-  }
-  const tgt = questTarget();
-  if (tgt) {
-    ctx.strokeStyle = '#ffc850'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(mx + tgt.x * sx, my + tgt.y * sy, (big ? 16 : 10) + Math.sin(S.time * 4) * 3, 0, 6.29); ctx.stroke();
-  }
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(mx + player.x * sx, my + player.y * sy, big ? 8 : 5.5, 0, 6.29); ctx.fill();
-  ctx.strokeStyle = '#e2724f'; ctx.lineWidth = 3; ctx.stroke();
-  ctx.restore();
-  if (big) text('EMBERVALE — press M to close', W / 2, my - 30, 22, '#ffe9a8', 'center', 800);
-}
-function drawTitle() {
+function titleScreen() {
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, 'rgba(16,34,26,0.18)'); g.addColorStop(1, 'rgba(16,34,26,0.72)');
+  g.addColorStop(0, "rgba(10,24,40,.25)"); g.addColorStop(.55, "rgba(10,24,40,.08)"); g.addColorStop(1, "rgba(8,18,14,.72)");
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  ctx.textAlign = 'center';
-  ctx.font = '800 96px Georgia, "Times New Roman", serif';
-  ctx.fillStyle = 'rgba(30,50,36,0.55)';
-  ctx.fillText('EMBERVALE', W / 2 + 4, 176);
-  ctx.fillStyle = '#fff3d6';
-  ctx.fillText('EMBERVALE', W / 2, 172);
-  text('a tiny open world · one valley, seven landmarks, one festival', W / 2, 228, 24, '#ffe2ae', 'center', 600);
-  const lines = [
-    'Explore on foot or by ember-cart. Follow the golden arrow,',
-    'gather the ember shards, help the villagers,',
-    'and light the Lantern Festival before the valley sleeps.',
-  ];
-  lines.forEach((l, i) => text(l, W / 2, 300 + i * 34, 21, '#f2f7e8', 'center', 500));
-  const pulse = 1 + Math.sin(S.time * 3.2) * 0.03;
-  ctx.save(); ctx.translate(W / 2, 486); ctx.scale(pulse, pulse);
-  ctx.fillStyle = '#e2724f'; roundRect(-190, -34, 380, 68, 34); ctx.fill();
-  ctx.fillStyle = '#ffb454'; roundRect(-190, -34, 380, 30, 15); ctx.fill();
-  text('▶  Begin the journey', 0, 2, 27, '#ffffff', 'center', 800);
-  ctx.restore();
-  text('WASD move · Shift run · E talk / drive · Click waypoint · M map', W / 2, 566, 18, '#dfeeda', 'center', 600);
-  text('Enter or click to start', W / 2, 602, 16, 'rgba(255,246,224,0.8)', 'center', 500);
-}
-function drawDone() {
-  ctx.fillStyle = 'rgba(18,30,24,0.55)'; ctx.fillRect(0, 0, W, H);
-  // rising festival lanterns
-  for (let i = 0; i < 26; i++) {
-    const lx = (i * 197) % W + Math.sin(S.time * 0.8 + i) * 22;
-    const ly = H - ((S.time * 34 + i * 83) % (H + 160)) + 60;
-    const glow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 40);
-    glow.addColorStop(0, 'rgba(255,190,90,0.95)'); glow.addColorStop(1, 'rgba(255,190,90,0)');
-    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(lx, ly, 40, 0, 6.29); ctx.fill();
-    ctx.fillStyle = ['#ffb454', '#ff8a7a', '#ffd76a'][i % 3];
-    ctx.beginPath(); ctx.ellipse(lx, ly, 13, 17, 0, 0, 6.29); ctx.fill();
-  }
-  ctx.font = '800 72px Georgia, serif'; ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff3d6';
-  ctx.fillText('The Lanterns Rise!', W / 2, 196);
-  text('Embervale glows again — festival saved, valley crossed, friends made.', W / 2, 252, 23, '#ffe2ae', 'center', 600);
-  const secs = Math.max(1, Math.round((S.finished - S.started) / 1000));
-  const stats = [
-    '◆ Ember shards gathered: ' + S.shardCount + ' / 5',
-    '⌖ Landmarks discovered: ' + S.discovered.size + ' / ' + PLACES.length,
-    '⏱ Journey time: ' + Math.floor(secs / 60) + 'm ' + (secs % 60) + 's',
-  ];
-  ctx.fillStyle = 'rgba(20,34,26,0.82)';
-  roundRect(W / 2 - 300, 300, 600, 168, 18); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,200,110,0.6)'; ctx.lineWidth = 2;
-  roundRect(W / 2 - 300, 300, 600, 168, 18); ctx.stroke();
-  stats.forEach((s, i) => text(s, W / 2, 344 + i * 46, 24, '#fff6e0', 'center', 700));
-  text('Press Enter to wander again', W / 2, 536, 20, '#dfeeda', 'center', 600);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(0,0,0,.4)"; ctx.font = "bold 96px Georgia,serif"; ctx.fillText("EMBERVALE", W / 2 + 4, 164);
+  const tg = ctx.createLinearGradient(0, 80, 0, 170); tg.addColorStop(0, "#fff3c4"); tg.addColorStop(.55, "#ffd166"); tg.addColorStop(1, "#ff8c42");
+  ctx.fillStyle = tg; ctx.fillText("EMBERVALE", W / 2, 160);
+  ctx.fillStyle = "#fff"; ctx.font = "italic 27px Georgia,serif";
+  ctx.fillText("— The Lantern Vale · a tiny open world —", W / 2, 206);
+  panel(W / 2 - 330, 452, 660, 168, .82);
+  ctx.fillStyle = "#ffe9a8"; ctx.font = "19px Georgia,serif";
+  ctx.fillText("8 landmarks · 6-step festival quest · sword & slimes", W / 2, 492);
+  ctx.fillText("drive the ember-cart · crystals · day, night & rain", W / 2, 522);
+  ctx.fillStyle = "#fff"; ctx.font = "16px Georgia,serif";
+  ctx.fillText("WASD move · Shift run · SPACE sword · E interact · M map", W / 2, 556);
+  ctx.fillStyle = "#ffd166"; ctx.font = "bold 25px Georgia,serif";
+  if (Math.floor(S.t * 1.6) % 2 === 0) ctx.fillText("▶  Click or press Enter to explore", W / 2, 600);
 }
 
-/* ---------- screenshot scenes (?shot=start|play|end) ---------- */
-if (SHOT === 'start') {
-  player.x = 1180; player.y = 2380; cart.x = 1300; cart.y = 2430; cart.a = -0.4;
-  cam.x = 1050; cam.y = 2350; S.dayT = 0.30; S.time = 2.4;
-} else if (SHOT === 'play') {
-  S.mode = 'play'; S.quest = 1; S.shardCount = 2; S.started = performance.now() - 240000;
-  player.inCart = true;
-  cart.x = 2380; cart.y = 1330; cart.a = -0.18; cart.speed = 380;
-  player.x = cart.x; player.y = cart.y;
-  cam.x = 2520; cam.y = 1280; S.dayT = 0.36; S.time = 5.2;
-  S.discovered = new Set(['town', 'farm', 'mill', 'grove']);
-  toast('Ember shard 2 / 5');
-} else if (SHOT === 'end') {
-  S.mode = 'done'; S.quest = QUESTS.length; S.shardCount = 5;
-  S.started = performance.now() - 512000; S.finished = performance.now();
-  player.x = 900; player.y = 2620; cam.x = 900; cam.y = 2480;
-  S.dayT = 0.78; S.time = 9.6;
-  S.discovered = new Set(PLACES.map(p => p.id));
+/* ---------------- screenshot scenes (?shot=) ---------------- */
+const shot = new URLSearchParams(location.search).get("shot");
+function setupShot() {
+  if (!shot) return;
+  S.mode = "play"; S.discovered = new Set(LANDMARKS.map(l => l.id));
+  if (shot === "start") { S.mode = "title"; S.time = .36; S.cam = { x: 2100, y: 2050 }; P.x = 1900; P.y = 2250; }
+  if (shot === "play") { S.time = .4; S.quest = 1; S.crystalsGot = 3; S.coins = 85; S.level = 3; P.x = 2750; P.y = 1850; S.cam = { x: 2750, y: 1750 }; cart.x = 2620; cart.y = 1980; lanterns[0].lit = lanterns[2].lit = true; S.lanternsLit = 2; }
+  if (shot === "battle") { S.time = .68; S.quest = 2; S.slimesBeat = 2; S.coins = 140; S.level = 4; P.x = 3520; P.y = 2980; P.atk = .12; S.cam = { x: 3580, y: 2920 }; slimes.forEach((s, i) => { s.x = 3520 + [120, 190, -140, 80][i % 4]; s.y = 2980 + [-60, 40, 30, 110][i % 4]; if (i > 5) s.dead = true; }); burst(3640, 2920, "#58d68d", 22, 220); }
+  if (shot === "end") { S.quest = 6; S.won = true; S.time = .84; S.crystalsGot = 9; S.coins = 320; S.level = 6; P.x = 2600; P.y = 980; S.cam = { x: 2600, y: 900 }; lanterns.forEach(l => l.lit = true); for (let i = 0; i < 5; i++) burst(2600 + rr(-460, 460), 560 + rr(-120, 160), pick(["#ffd166", "#ff8fab", "#6fd3ff", "#7ee08a"]), 46, 320); }
+  S.t = 3.2;
 }
-
-/* ---------- main loop ---------- */
+setupShot();
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  if (!SHOT) update(dt);
-  else { S.time += dt * 0.35; } // gentle life in screenshot scenes
-  drawWorld();
-  if (S.mode === 'play') drawHUD();
-  else if (S.mode === 'title') { drawMinimap(false); drawTitle(); }
-  else if (S.mode === 'done') drawDone();
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (shot) { S.t += dt; updateAmbient(dt); if (shot === "battle") P.atk = .12; }
+  else update(dt);
+  if (S.mode === "title" && !shot) { S.t += dt; S.cam.x = 2100 + Math.sin(S.t * .07) * 700; S.cam.y = 2050 + Math.cos(S.t * .05) * 380; updateAmbient(dt); }
+  render();
+  if (S.mode === "title") titleScreen(); else hud();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
